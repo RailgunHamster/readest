@@ -15,8 +15,7 @@ import {
 } from 'react-icons/md';
 import { RiVoiceAiFill } from 'react-icons/ri';
 import { TTSVoicesGroup } from '@/services/tts';
-import { DEFAULT_SENTENCE_GAP_SEC } from '@/services/tts/EdgeTTSClient';
-import { DEFAULT_PARAGRAPH_GAP_SEC } from '@/services/tts/TTSController';
+import { MEDIA_OVERLAY_VOICE_ID } from '@/services/tts/mediaOverlay';
 import { useEnv } from '@/context/EnvContext';
 import { useReaderStore } from '@/store/readerStore';
 import { useBookProgress } from '@/store/readerProgressStore';
@@ -37,9 +36,9 @@ import type { UseTTSDownloadsResult } from '@/app/reader/hooks/useTTSDownloads';
 
 type SheetView = 'main' | 'speed' | 'voice' | 'timer' | 'chapters';
 
-export const formatGap = (sec: number) => `${parseFloat(sec.toFixed(2))}s`;
-
-const getTTSTimeoutOptions = (_: TranslationFunc) => {
+// Exported so the audiobook player route (src/app/player/components/PlayerView.tsx)
+// can reuse the same sleep-timer preset list instead of duplicating it.
+export const getTTSTimeoutOptions = (_: TranslationFunc) => {
   return [
     { label: _('No Timeout'), value: 0 },
     { label: _('End of Chapter'), value: TTS_STOP_AT_CHAPTER_END },
@@ -73,8 +72,6 @@ type TTSPlayerSheetProps = {
   onBackward: (byMark: boolean) => void;
   onForward: (byMark: boolean) => void;
   onSetRate: (rate: number) => void;
-  onSetSentenceGap: (sec: number) => void;
-  onSetParagraphGap: (sec: number) => void;
   onGetVoices: (lang: string) => Promise<TTSVoicesGroup[]>;
   onSetVoice: (voice: string, lang: string) => void;
   onGetVoiceId: () => string;
@@ -103,8 +100,6 @@ const TTSPlayerSheet = ({
   onBackward,
   onForward,
   onSetRate,
-  onSetSentenceGap,
-  onSetParagraphGap,
   onGetVoices,
   onSetVoice,
   onGetVoiceId,
@@ -126,6 +121,11 @@ const TTSPlayerSheet = ({
   // for everyone now that account/plan gating has been removed.
   const premiumBadge = undefined;
 
+  // A book can carry a coverImageUrl that no longer resolves (cover never
+  // extracted, file pruned). A broken <img> still occupies its h-32 box, so
+  // drop it from the layout entirely rather than leaving a blank band above
+  // the title.
+  const [coverFailed, setCoverFailed] = useState(false);
   const [view, setView] = useState<SheetView>('main');
   const [voiceGroups, setVoiceGroups] = useState<TTSVoicesGroup[]>([]);
   const [rate, setRate] = useState(viewSettings?.ttsRate ?? 1.0);
@@ -139,6 +139,13 @@ const TTSPlayerSheet = ({
   const book = getBookData(bookKey)?.book;
   const sectionLabel = progress?.sectionLabel;
   const isEink = viewSettings?.isEink ?? false;
+
+  // Books with recorded narration expose it as a voice; while it is playing
+  // there is nothing to pre-download, since the audio ships with the book.
+  const hasNarrationVoice = voiceGroups.some((group) =>
+    group.voices.some((voice) => voice.id === MEDIA_OVERLAY_VOICE_ID),
+  );
+  const isNarrating = selectedVoice === MEDIA_OVERLAY_VOICE_ID;
 
   // Fresh open: land on the main view with current rate/voice.
   useEffect(() => {
@@ -170,32 +177,20 @@ const TTSPlayerSheet = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, ttsLang]);
 
-  /* Scale a given `baseGap` based on a given `rate`. */
-  const scaleGap = (baseGap: number, rate: number) => {
-    const k = 0.6;
-    return Math.round(baseGap / Math.pow(rate, k));
-  };
-
   const handleSelectRate = (value: number) => {
     setRate(value);
+    // The pauses are derived from the rate and persisted by onSetRate's handler
+    // — every entry point that changes the rate has to re-derive them, so only
+    // one of them may own it (#5750).
     onSetRate(value);
-
-    const gap = scaleGap(DEFAULT_SENTENCE_GAP_SEC, value);
-    const paragraphGap = scaleGap(DEFAULT_PARAGRAPH_GAP_SEC, value);
-    onSetSentenceGap(gap);
-    onSetParagraphGap(paragraphGap);
 
     const vs = getViewSettings(bookKey)!;
     vs.ttsRate = value;
-    vs.ttsSentenceGap = gap;
-    vs.ttsParagraphGap = paragraphGap;
     setViewSettings(bookKey, vs);
     // Read the store fresh at call time: a `settings` captured at render goes
     // stale if anything else persisted settings since this sheet mounted.
     const { settings, setSettings, saveSettings } = useSettingsStore.getState();
     settings.globalViewSettings.ttsRate = value;
-    settings.globalViewSettings.ttsSentenceGap = gap;
-    settings.globalViewSettings.ttsParagraphGap = paragraphGap;
     setSettings(settings);
     saveSettings(envConfig, settings);
   };
@@ -205,6 +200,12 @@ const TTSPlayerSheet = ({
     setSelectedVoice(voice);
     const vs = getViewSettings(bookKey)!;
     vs.ttsVoice = voice;
+    // Remember per book whether the reader wants its own narrator or a
+    // synthetic voice; ttsVoice alone can't say, since it inherits the global
+    // default. Only written for books that offer narration at all.
+    if (hasNarrationVoice) {
+      vs.ttsUseNarration = voice === MEDIA_OVERLAY_VOICE_ID;
+    }
     setViewSettings(bookKey, vs);
     setView('main');
   };
@@ -295,12 +296,13 @@ const TTSPlayerSheet = ({
         // desktop, where the mobile drag handle (and its clearance) is
         // hidden; on mobile the handle already provides the gap.
         <div className='flex w-full flex-col items-center gap-4 pb-4 sm:pt-4'>
-          {book?.coverImageUrl ? (
+          {book?.coverImageUrl && !coverFailed ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={book.coverImageUrl}
               alt=''
               className='not-eink:shadow-lg eink-bordered h-32 w-auto rounded-xl object-cover'
+              onError={() => setCoverFailed(true)}
             />
           ) : null}
           <div className='flex w-full flex-col items-center gap-0.5 text-center'>
@@ -390,7 +392,7 @@ const TTSPlayerSheet = ({
             >
               <RiVoiceAiFill size={iconSize18} />
               <span className='text-base-content/60 max-w-full truncate px-1 text-xs'>
-                {currentVoiceName ?? _('Voice')}
+                {currentVoiceName ? _(currentVoiceName) : _('Voice')}
               </span>
             </button>
             <button
@@ -405,7 +407,7 @@ const TTSPlayerSheet = ({
               </span>
             </button>
           </div>
-          {downloads.supported && downloads.chapters.length > 0 && (
+          {!isNarrating && downloads.supported && downloads.chapters.length > 0 && (
             <button
               type='button'
               aria-label={_('Offline Audio')}
@@ -450,10 +452,14 @@ const TTSPlayerSheet = ({
           {voiceGroups.map((voiceGroup) => (
             <div key={voiceGroup.id}>
               <div className='text-base-content/60 px-2 py-1 text-sm sm:text-xs'>
-                {_('{{engine}}: {{count}} voices', {
-                  engine: _(voiceGroup.name),
-                  count: voiceGroup.voices.length,
-                })}
+                {/* A single-voice group (a book's own narrator) would otherwise
+                    read "Narration: 1 voices". */}
+                {voiceGroup.voices.length === 1
+                  ? _(voiceGroup.name)
+                  : _('{{engine}}: {{count}} voices', {
+                      engine: _(voiceGroup.name),
+                      count: voiceGroup.voices.length,
+                    })}
               </div>
               {voiceGroup.voices.map((voice) => (
                 <button
