@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { MdContentCopy, MdRefresh, MdCheck, MdClose, MdAdd } from 'react-icons/md';
 import { RiSendPlaneLine } from 'react-icons/ri';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -8,7 +7,6 @@ import { fetchWithAuth } from '@/utils/fetch';
 import { getAPIBaseUrl } from '@/services/environment';
 import { isInboxDrainEnabled, setInboxDrainEnabled } from '@/services/send/devicePrefs';
 import { getAccessToken, getUserProfilePlan, isEmailInPlan } from '@/utils/access';
-import { navigateToLogin, navigateToProfile } from '@/utils/nav';
 import { eventDispatcher } from '@/utils/event';
 import type { UserPlan } from '@/types/quota';
 import type { DBSendAllowedSender, DBSendInboxItem } from '@/types/sendRecords';
@@ -35,7 +33,6 @@ function suffixOf(address: string): string {
 
 const SendToReadestForm: React.FC<SendToReadestFormProps> = ({ onBack }) => {
   const _ = useTranslation();
-  const router = useRouter();
   const { user } = useAuth();
   const apiBase = getAPIBaseUrl();
 
@@ -194,23 +191,7 @@ const SendToReadestForm: React.FC<SendToReadestFormProps> = ({ onBack }) => {
         onBack={onBack}
       />
 
-      {!user ? (
-        <div className='flex flex-col items-center gap-4 px-6 py-16 text-center'>
-          <span className='bg-base-200 text-base-content/60 flex h-16 w-16 items-center justify-center rounded-full'>
-            <RiSendPlaneLine className='h-7 w-7' />
-          </span>
-          <p className='text-base-content/70 max-w-xs text-sm leading-relaxed'>
-            {_('Sign in to send books and articles to your library.')}
-          </p>
-          <button
-            type='button'
-            className='btn btn-contrast btn-sm'
-            onClick={() => navigateToLogin(router)}
-          >
-            {_('Sign in')}
-          </button>
-        </div>
-      ) : loading ? (
+      {loading ? (
         <div className='space-y-6' aria-busy='true'>
           {[
             { key: 'address', card: 'h-28' },
@@ -234,16 +215,9 @@ const SendToReadestForm: React.FC<SendToReadestFormProps> = ({ onBack }) => {
             <h3 className='text-base font-semibold'>{_('Email books straight to your library')}</h3>
             <p className='text-base-content/70 max-w-sm text-sm leading-relaxed'>
               {_(
-                'Forward attachments and articles to your private Readest address. Available on the Plus, Pro, and Lifetime plans.',
+                'Forward attachments and articles to your private Readest address. This requires a connected Readest account.',
               )}
             </p>
-            <button
-              type='button'
-              className='btn btn-contrast btn-sm mt-1'
-              onClick={() => navigateToProfile(router)}
-            >
-              {_('View plans')}
-            </button>
             <p className='text-base-content/55 mt-2 max-w-sm text-xs leading-relaxed'>
               {_(
                 'You can still clip articles for free with the in-app Send button, the mobile Share menu, or the browser extension.',

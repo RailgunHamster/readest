@@ -603,10 +603,24 @@ export const useFileSync = (bookKey: string) => {
     eventDispatcher.on('push-file-sync', handlePush);
     eventDispatcher.on('pull-file-sync', handlePull);
     eventDispatcher.on('flush-file-sync', handlePush);
+    // The reader's "Sync" button (and any sync-book-progress dispatcher)
+    // originally only drove the native cloud channel. Mirror it here so the
+    // same tap also flushes a pending WebDAV config push and pulls remote
+    // progress — lighter than handlePush (no book-binary/cover re-upload).
+    const handleSyncBookProgress = (event: CustomEvent) => {
+      if (event.detail?.bookKey && event.detail.bookKey !== bookKey) return;
+      dirtyRef.current = true;
+      debouncedPush.flush();
+      lastPulledAtRef.current = 0;
+      hasPulledOnce.current = false;
+      syncRefs.current.pullNow();
+    };
+    eventDispatcher.on('sync-book-progress', handleSyncBookProgress);
     return () => {
       eventDispatcher.off('push-file-sync', handlePush);
       eventDispatcher.off('pull-file-sync', handlePull);
       eventDispatcher.off('flush-file-sync', handlePush);
+      eventDispatcher.off('sync-book-progress', handleSyncBookProgress);
     };
   }, [bookKey, debouncedPush]);
 

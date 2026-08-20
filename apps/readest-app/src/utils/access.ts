@@ -13,22 +13,13 @@ interface Token {
   [key: string]: string | number;
 }
 
-export const getSubscriptionPlan = (token: string): UserPlan => {
-  const data = jwtDecode<Token>(token) || {};
-  return data['plan'] || 'free';
-};
+// Account login has been removed and every plan gate is forced to the highest
+// tier ('pro') so all premium features are unlocked without authentication.
+export const FORCED_PLAN: UserPlan = 'pro';
 
-export const getUserProfilePlan = (token: string): UserPlan => {
-  const data = jwtDecode<Token>(token) || {};
-  let plan = data['plan'] || 'free';
-  if (plan === 'free') {
-    const purchasedQuota = data['storage_purchased_bytes'] || 0;
-    if (purchasedQuota > 0) {
-      plan = 'purchase';
-    }
-  }
-  return plan;
-};
+export const getSubscriptionPlan = (_token: string): UserPlan => FORCED_PLAN;
+
+export const getUserProfilePlan = (_token: string): UserPlan => FORCED_PLAN;
 
 /**
  * Plans that include the "Send to Readest via email" feature: Plus,
@@ -65,7 +56,7 @@ export const isCloudSyncInPlan = (plan: UserPlan): boolean =>
  * Every gate goes through {@link isCloudSyncAllowed}, so this flag is the
  * whole toggle.
  */
-export const CLOUD_SYNC_REQUIRES_PREMIUM = true;
+export const CLOUD_SYNC_REQUIRES_PREMIUM = false;
 
 /**
  * Whether third-party cloud sync is available for a plan. Falls back to the
@@ -93,7 +84,7 @@ export const isTTSCacheInPlan = (plan: UserPlan): boolean =>
  * automatic playback cache (audio kept as the user listens) is unaffected —
  * only the explicit download UI is gated.
  */
-export const TTS_CACHE_REQUIRES_PREMIUM = true;
+export const TTS_CACHE_REQUIRES_PREMIUM = false;
 
 export const isTTSCacheAllowed = (plan: UserPlan): boolean =>
   !TTS_CACHE_REQUIRES_PREMIUM || isTTSCacheInPlan(plan);
@@ -101,8 +92,8 @@ export const isTTSCacheAllowed = (plan: UserPlan): boolean =>
 export const STORAGE_QUOTA_GRACE_BYTES = 10 * 1024 * 1024; // 10 MB grace
 
 export const getStoragePlanData = (token: string) => {
-  const data = jwtDecode<Token>(token) || {};
-  const plan = data['plan'] || 'free';
+  const data = (token ? jwtDecode<Token>(token) : {}) as Partial<Token>;
+  const plan = FORCED_PLAN;
   const usage = data['storage_usage_bytes'] || 0;
   const purchasedQuota = data['storage_purchased_bytes'] || 0;
   const runtimeConfig = getRuntimeConfig();
@@ -127,9 +118,8 @@ export const getTranslationQuota = (plan: UserPlan): number => {
   );
 };
 
-export const getTranslationPlanData = (token: string) => {
-  const data = jwtDecode<Token>(token) || {};
-  const plan: UserPlan = data['plan'] || 'free';
+export const getTranslationPlanData = (_token: string) => {
+  const plan = FORCED_PLAN;
   const usage = getDailyUsage() || 0;
   const quota = getTranslationQuota(plan);
 
@@ -140,9 +130,8 @@ export const getTranslationPlanData = (token: string) => {
   };
 };
 
-export const getDailyTranslationPlanData = (token: string) => {
-  const data = jwtDecode<Token>(token) || {};
-  const plan = data['plan'] || 'free';
+export const getDailyTranslationPlanData = (_token: string) => {
+  const plan = FORCED_PLAN;
   const quota = getTranslationQuota(plan);
 
   return {

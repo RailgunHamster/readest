@@ -1,17 +1,8 @@
 'use client';
 
-import {
-  createContext,
-  useState,
-  useContext,
-  useCallback,
-  useMemo,
-  ReactNode,
-  useEffect,
-} from 'react';
+import { createContext, useState, useContext, useCallback, useMemo, ReactNode } from 'react';
 import { User } from '@supabase/supabase-js';
-import { supabase } from '@/utils/supabase';
-import posthog from 'posthog-js';
+import { nanoid } from 'nanoid';
 
 interface AuthContextType {
   token: string | null;
@@ -23,92 +14,49 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+const ANON_USER_KEY = 'anon-user-id';
+
+// Account login has been removed. Instead of a real Supabase session we mint a
+// stable anonymous identity persisted in localStorage so that the many features
+// that rely on a `user.id` (sync device id, OPDS, replica pull, ...) keep
+// working locally without authentication.
+const getAnonymousUser = (): User => {
+  let id: string;
+  if (typeof window !== 'undefined') {
+    id = localStorage.getItem(ANON_USER_KEY) ?? '';
+    if (!id) {
+      id = nanoid();
+      localStorage.setItem(ANON_USER_KEY, id);
+    }
+  } else {
+    id = 'anon';
+  }
+  return {
+    id,
+    aud: 'authenticated',
+    role: 'authenticated',
+    email: '',
+    app_metadata: {},
+    user_metadata: {},
+    identities: [],
+    created_at: new Date(0).toISOString(),
+  } as unknown as User;
+};
+
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
-  const [token, setToken] = useState<string | null>(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('token');
-    }
-    return null;
-  });
-  const [user, setUser] = useState<User | null>(() => {
-    if (typeof window !== 'undefined') {
-      const userJson = localStorage.getItem('user');
-      return userJson ? JSON.parse(userJson) : null;
-    }
-    return null;
-  });
+  const [token, setToken] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(() => getAnonymousUser());
 
-  useEffect(() => {
-    const syncSession = (
-      session: { access_token: string; refresh_token: string; user: User } | null,
-    ) => {
-      if (session) {
-        console.log('Syncing session');
-        const { access_token, refresh_token, user } = session;
-        localStorage.setItem('token', access_token);
-        localStorage.setItem('refresh_token', refresh_token);
-        localStorage.setItem('user', JSON.stringify(user));
-        posthog.identify(user.id);
-        setToken(access_token);
-        setUser(user);
-      } else {
-        localStorage.removeItem('token');
-        localStorage.removeItem('refresh_token');
-        localStorage.removeItem('user');
-        setToken(null);
-        setUser(null);
-      }
-    };
-    const refreshSession = async () => {
-      try {
-        await supabase.auth.refreshSession();
-      } catch {
-        syncSession(null);
-      }
-    };
-
-    const { data: subscription } = supabase.auth.onAuthStateChange((_, session) => {
-      syncSession(session);
-    });
-
-    refreshSession();
-    return () => {
-      subscription?.subscription.unsubscribe();
-    };
+  const login = useCallback((_newToken: string, _newUser: User) => {
+    setToken(_newToken);
+    setUser(_newUser);
   }, []);
 
-  // setToken / setUser from useState are stable across renders, so the empty
-  // deps array is correct. Wrapping in useCallback (and only including stable
-  // refs in the deps) is what makes the useMemo below actually memoize the
-  // context value — without this, login/logout/refresh would be recreated on
-  // every render and the memo would always invalidate.
-  const login = useCallback((newToken: string, newUser: User) => {
-    console.log('Logging in');
-    setToken(newToken);
-    setUser(newUser);
-    localStorage.setItem('token', newToken);
-    localStorage.setItem('user', JSON.stringify(newUser));
+  const logout = useCallback(() => {
+    // No remote account to sign out of; keep the local anonymous identity.
   }, []);
 
-  const logout = useCallback(async () => {
-    console.log('Logging out');
-    try {
-      await supabase.auth.refreshSession();
-    } catch {
-    } finally {
-      await supabase.auth.signOut();
-      localStorage.removeItem('token');
-      localStorage.removeItem('user');
-      setToken(null);
-      setUser(null);
-    }
-  }, []);
-
-  const refresh = useCallback(async () => {
-    try {
-      await supabase.auth.refreshSession();
-    } catch {}
-  }, []);
+  const refresh = useCallback(() => {}, []);
 
   const value = useMemo(
     () => ({ token, user, login, logout, refresh }),
