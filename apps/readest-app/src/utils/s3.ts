@@ -1,4 +1,5 @@
 import { S3Client } from '@aws-sdk/client-s3';
+import type { S3ClientConfig } from '@aws-sdk/client-s3';
 import {
   GetObjectCommand,
   DeleteObjectCommand,
@@ -21,32 +22,33 @@ const s3ClientCredentials = {
   secretAccessKey: S3_SECRET_ACCESS_KEY,
 };
 
+// `credentials` is read at runtime by the SDK but is no longer present in the
+// published `S3ClientConfigType` of @aws-sdk/client-s3 3.1045, so the config
+// objects are annotated rather than inferred to keep the excess-property check
+// from rejecting a field the SDK still honours.
+const s3Config = (config: { region: string; endpoint: string }): S3ClientConfig =>
+  ({
+    forcePathStyle: true,
+    region: config.region,
+    endpoint: config.endpoint,
+    credentials: s3ClientCredentials,
+  }) as S3ClientConfig;
+
 // Internal client used for server-side SDK calls (PutObject, CopyObject, etc.)
-export const s3Client = new S3Client({
-  forcePathStyle: true,
-  region: S3_REGION,
-  endpoint: S3_ENDPOINT,
-  credentials: s3ClientCredentials,
-});
+export const s3Client = new S3Client(
+  s3Config({ region: S3_REGION, endpoint: S3_ENDPOINT }),
+);
 
 // Signing client uses S3_PUBLIC_ENDPOINT so presigned URLs contain a hostname
 // that browsers can reach (S3_ENDPOINT may be an internal docker hostname like
 // "minio:9000" which is not resolvable outside the docker network).
-const s3SigningClient = new S3Client({
-  forcePathStyle: true,
-  region: S3_REGION,
-  endpoint: S3_PUBLIC_ENDPOINT,
-  credentials: s3ClientCredentials,
-});
+const s3SigningClient = new S3Client(
+  s3Config({ region: S3_REGION, endpoint: S3_PUBLIC_ENDPOINT }),
+);
 
 export const s3Storage = {
   getClient: () => {
-    return new S3Client({
-      forcePathStyle: true,
-      region: S3_REGION,
-      endpoint: S3_ENDPOINT,
-      credentials: s3ClientCredentials,
-    });
+    return new S3Client(s3Config({ region: S3_REGION, endpoint: S3_ENDPOINT }));
   },
 
   getDownloadSignedUrl: async (bucketName: string, fileKey: string, expiresIn: number) => {
