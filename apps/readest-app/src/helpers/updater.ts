@@ -9,13 +9,10 @@ import { setUpdaterWindowVisible } from '@/components/UpdaterWindow';
 import { isTauriAppPlatform } from '@/services/environment';
 import { getAppVersion, isUpdateNewer } from '@/utils/version';
 import {
-  CHECK_UPDATE_INTERVAL_SEC,
   READEST_CHANGELOG_FILE,
   READEST_UPDATER_FILE,
   READEST_NIGHTLY_UPDATER_FILE,
 } from '@/services/constants';
-
-const LAST_CHECK_KEY = 'lastAppUpdateCheck';
 
 const showUpdateWindow = (latestVersion: string, scrollBarStyle: ScrollBarStyle) => {
   const win = new WebviewWindow('updater', {
@@ -137,15 +134,8 @@ export const resolveNightlyUpdate = async (
 
 export const checkForAppUpdates = async (
   _: TranslationFunc,
-  isAutoCheck = true,
   updateChannel: 'stable' | 'nightly' = 'stable',
 ): Promise<boolean> => {
-  const lastCheck = localStorage.getItem(LAST_CHECK_KEY);
-  const now = Date.now();
-  if (isAutoCheck && lastCheck && now - parseInt(lastCheck, 10) < CHECK_UPDATE_INTERVAL_SEC * 1000)
-    return false;
-  localStorage.setItem(LAST_CHECK_KEY, now.toString());
-
   console.log('Checking for updates', { updateChannel });
   const OS_TYPE = osType();
 
@@ -196,14 +186,10 @@ export const checkForAppUpdates = async (
 
     return false;
   } catch (err) {
-    // Update checks are best-effort: they fail routinely when offline or when
-    // the release host is unreachable. An auto-check runs fire-and-forget on
-    // mount, so throwing here becomes an unhandled rejection (READEST-J desktop
-    // latest.json, READEST-22 Android update info). Only surface the failure for
-    // a manual check (About window).
+    // An update check is only ever started by an explicit user action, so a
+    // failure is surfaced to the caller (About window) rather than swallowed.
     console.warn('Update check failed', err);
-    if (!isAutoCheck) throw err;
-    return false;
+    throw err;
   }
 };
 
@@ -217,22 +203,18 @@ export const getLastShownReleaseNotesVersion = () => {
   return localStorage.getItem(LAST_SHOWN_RELEASE_NOTES_KEY) || '';
 };
 
-export const checkAppReleaseNotes = async (isAutoCheck = true) => {
+export const checkAppReleaseNotes = async () => {
   const currentVersion = getAppVersion();
   const lastShownVersion = getLastShownReleaseNotesVersion();
-  if ((lastShownVersion && semver.gt(currentVersion, lastShownVersion)) || !isAutoCheck) {
-    try {
-      const fetchFunc = isTauriAppPlatform() ? fetch : window.fetch;
-      const res = await fetchFunc(READEST_CHANGELOG_FILE);
-      if (res.ok) {
-        setUpdaterWindowVisible(true, currentVersion, lastShownVersion, false);
-        return true;
-      }
-    } catch (err) {
-      console.warn('Failed to fetch release notes', err);
+  try {
+    const fetchFunc = isTauriAppPlatform() ? fetch : window.fetch;
+    const res = await fetchFunc(READEST_CHANGELOG_FILE);
+    if (res.ok) {
+      setUpdaterWindowVisible(true, currentVersion, lastShownVersion, false);
+      return true;
     }
-  } else if (!lastShownVersion) {
-    setLastShownReleaseNotesVersion(currentVersion);
+  } catch (err) {
+    console.warn('Failed to fetch release notes', err);
   }
   return false;
 };

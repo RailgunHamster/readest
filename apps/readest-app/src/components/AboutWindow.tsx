@@ -56,7 +56,7 @@ export const AboutWindow = () => {
   const handleCheckUpdate = async () => {
     setUpdateStatus('checking');
     try {
-      const hasUpdate = await checkForAppUpdates(_, false, settings.updateChannel);
+      const hasUpdate = await checkForAppUpdates(_, settings.updateChannel);
       if (hasUpdate) {
         handleClose();
       } else {
@@ -69,7 +69,7 @@ export const AboutWindow = () => {
   };
 
   const handleShowRecentUpdates = async () => {
-    const hasNotes = await checkAppReleaseNotes(false);
+    const hasNotes = await checkAppReleaseNotes();
     if (hasNotes) {
       handleClose();
     } else {

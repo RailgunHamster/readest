@@ -54,7 +54,6 @@ vi.mock('@/utils/version', async () => {
 });
 
 vi.mock('@/services/constants', () => ({
-  CHECK_UPDATE_INTERVAL_SEC: 86400,
   READEST_UPDATER_FILE: 'https://example.com/latest.json',
   READEST_CHANGELOG_FILE: 'https://example.com/release-notes.json',
   READEST_NIGHTLY_UPDATER_FILE: 'https://example.com/nightly/latest.json',
@@ -113,47 +112,11 @@ describe('updater', () => {
 
   // ── checkForAppUpdates ─────────────────────────────────────────
   describe('checkForAppUpdates', () => {
-    test('skips check when auto-check and interval has not elapsed', async () => {
-      const now = Date.now();
-      localStorage.setItem('lastAppUpdateCheck', now.toString());
-
-      const result = await checkForAppUpdates(dummyTranslate, true);
-
-      expect(result).toBe(false);
-      expect(mockCheck).not.toHaveBeenCalled();
-    });
-
-    test('proceeds with check when interval has elapsed', async () => {
-      const pastTime = Date.now() - 86400 * 1000 - 1000;
-      localStorage.setItem('lastAppUpdateCheck', pastTime.toString());
-
-      mockOsType.mockReturnValue('macos');
-      mockCheck.mockResolvedValue(null);
-
-      const result = await checkForAppUpdates(dummyTranslate, true);
-
-      expect(result).toBe(false);
-      expect(mockCheck).toHaveBeenCalled();
-    });
-
     test('proceeds when no previous check timestamp', async () => {
       mockOsType.mockReturnValue('macos');
       mockCheck.mockResolvedValue(null);
 
-      const result = await checkForAppUpdates(dummyTranslate, true);
-
-      expect(result).toBe(false);
-      expect(mockCheck).toHaveBeenCalled();
-    });
-
-    test('always checks when isAutoCheck is false', async () => {
-      const now = Date.now();
-      localStorage.setItem('lastAppUpdateCheck', now.toString());
-
-      mockOsType.mockReturnValue('macos');
-      mockCheck.mockResolvedValue(null);
-
-      const result = await checkForAppUpdates(dummyTranslate, false);
+      const result = await checkForAppUpdates(dummyTranslate);
 
       expect(result).toBe(false);
       expect(mockCheck).toHaveBeenCalled();
@@ -163,7 +126,7 @@ describe('updater', () => {
       mockOsType.mockReturnValue('macos');
       mockCheck.mockResolvedValue({ version: '2.0.0' });
 
-      const result = await checkForAppUpdates(dummyTranslate, false);
+      const result = await checkForAppUpdates(dummyTranslate);
 
       expect(result).toBe(true);
       expect(MockWebviewWindowLastArgs).toHaveLength(1);
@@ -180,7 +143,7 @@ describe('updater', () => {
       mockOsType.mockReturnValue('windows');
       mockCheck.mockResolvedValue(null);
 
-      const result = await checkForAppUpdates(dummyTranslate, false);
+      const result = await checkForAppUpdates(dummyTranslate);
       expect(result).toBe(false);
     });
 
@@ -188,7 +151,7 @@ describe('updater', () => {
       mockOsType.mockReturnValue('linux');
       mockCheck.mockResolvedValue({ version: '3.0.0' });
 
-      const result = await checkForAppUpdates(dummyTranslate, false);
+      const result = await checkForAppUpdates(dummyTranslate);
       expect(result).toBe(true);
     });
 
@@ -204,7 +167,7 @@ describe('updater', () => {
           }),
       });
 
-      const result = await checkForAppUpdates(dummyTranslate, false);
+      const result = await checkForAppUpdates(dummyTranslate);
 
       expect(result).toBe(true);
       expect(mockSetUpdaterWindowVisible).toHaveBeenCalledWith(true, '2.0.0', '1.0.0');
@@ -222,7 +185,7 @@ describe('updater', () => {
           }),
       });
 
-      const result = await checkForAppUpdates(dummyTranslate, false);
+      const result = await checkForAppUpdates(dummyTranslate);
 
       expect(result).toBe(true);
       expect(mockSetUpdaterWindowVisible).toHaveBeenCalled();
@@ -240,7 +203,7 @@ describe('updater', () => {
           }),
       });
 
-      const result = await checkForAppUpdates(dummyTranslate, false);
+      const result = await checkForAppUpdates(dummyTranslate);
 
       expect(result).toBe(false);
       expect(mockSetUpdaterWindowVisible).not.toHaveBeenCalled();
@@ -251,53 +214,31 @@ describe('updater', () => {
 
       mockTauriFetch.mockRejectedValue(new Error('Network error'));
 
-      await expect(checkForAppUpdates(dummyTranslate, false)).rejects.toThrow(
+      await expect(checkForAppUpdates(dummyTranslate)).rejects.toThrow(
         'Failed to fetch Android update info',
       );
     });
 
-    test('auto-check swallows Android update failure (READEST-22)', async () => {
-      mockOsType.mockReturnValue('android');
-      mockTauriFetch.mockRejectedValue(new Error('Network error'));
-
-      // Auto-check runs fire-and-forget on mount; a network failure must resolve
-      // false, not reject (which would become an unhandled rejection).
-      await expect(checkForAppUpdates(dummyTranslate, true)).resolves.toBe(false);
-    });
-
-    test('auto-check swallows desktop update failure (READEST-J)', async () => {
+    test('rethrows desktop update failure (READEST-J)', async () => {
       mockOsType.mockReturnValue('macos');
       mockCheck.mockRejectedValue(
         new Error('error sending request for url (releases/latest/download/latest.json)'),
       );
 
-      await expect(checkForAppUpdates(dummyTranslate, true)).resolves.toBe(false);
+      // A check is only ever started by an explicit user action, so a failure
+      // is surfaced to the caller instead of being resolved to false.
+      await expect(checkForAppUpdates(dummyTranslate)).rejects.toThrow('error sending request');
     });
 
     test('returns false for unsupported OS types', async () => {
       mockOsType.mockReturnValue('ios');
 
-      const result = await checkForAppUpdates(dummyTranslate, false);
+      const result = await checkForAppUpdates(dummyTranslate);
 
       expect(result).toBe(false);
     });
 
-    test('stores check timestamp in localStorage', async () => {
-      mockOsType.mockReturnValue('macos');
-      mockCheck.mockResolvedValue(null);
-
-      const before = Date.now();
-      await checkForAppUpdates(dummyTranslate, false);
-      const after = Date.now();
-
-      const stored = parseInt(localStorage.getItem('lastAppUpdateCheck')!, 10);
-      expect(stored).toBeGreaterThanOrEqual(before);
-      expect(stored).toBeLessThanOrEqual(after);
-    });
-
     test('nightly channel resolves and opens the updater window', async () => {
-      const past = Date.now() - 86400 * 1000 - 1000;
-      localStorage.setItem('lastAppUpdateCheck', past.toString());
       mockOsType.mockReturnValue('macos');
       mockOsArch.mockReturnValue('aarch64');
       mockAppVersion = '0.11.4';
@@ -320,7 +261,7 @@ describe('updater', () => {
       );
       mockIsTauriAppPlatform = true;
 
-      const result = await checkForAppUpdates(dummyTranslate, false, 'nightly');
+      const result = await checkForAppUpdates(dummyTranslate, 'nightly');
 
       expect(result).toBe(true);
       expect(mockCheck).not.toHaveBeenCalled(); // isolated from Tauri check()
@@ -337,41 +278,10 @@ describe('updater', () => {
       const mockFetchFn = vi.fn().mockResolvedValue({ ok: true });
       vi.stubGlobal('fetch', mockFetchFn);
 
-      const result = await checkAppReleaseNotes(true);
+      const result = await checkAppReleaseNotes();
 
       expect(result).toBe(true);
       expect(mockSetUpdaterWindowVisible).toHaveBeenCalledWith(true, '2.0.0', '1.0.0', false);
-    });
-
-    test('returns false when current version equals last shown', async () => {
-      mockAppVersion = '1.0.0';
-      setLastShownReleaseNotesVersion('1.0.0');
-
-      const result = await checkAppReleaseNotes(true);
-
-      expect(result).toBe(false);
-    });
-
-    test('sets current version as last shown when no previous version recorded', async () => {
-      mockAppVersion = '1.5.0';
-
-      const result = await checkAppReleaseNotes(true);
-
-      expect(result).toBe(false);
-      expect(getLastShownReleaseNotesVersion()).toBe('1.5.0');
-    });
-
-    test('shows release notes when isAutoCheck is false regardless of version comparison', async () => {
-      mockAppVersion = '1.0.0';
-      setLastShownReleaseNotesVersion('1.0.0');
-
-      const mockFetchFn = vi.fn().mockResolvedValue({ ok: true });
-      vi.stubGlobal('fetch', mockFetchFn);
-
-      const result = await checkAppReleaseNotes(false);
-
-      expect(result).toBe(true);
-      expect(mockSetUpdaterWindowVisible).toHaveBeenCalled();
     });
 
     test('returns false when fetch fails', async () => {
@@ -381,7 +291,7 @@ describe('updater', () => {
       const mockFetchFn = vi.fn().mockRejectedValue(new Error('Network error'));
       vi.stubGlobal('fetch', mockFetchFn);
 
-      const result = await checkAppReleaseNotes(true);
+      const result = await checkAppReleaseNotes();
 
       expect(result).toBe(false);
     });
@@ -393,7 +303,7 @@ describe('updater', () => {
       const mockFetchFn = vi.fn().mockResolvedValue({ ok: false });
       vi.stubGlobal('fetch', mockFetchFn);
 
-      const result = await checkAppReleaseNotes(true);
+      const result = await checkAppReleaseNotes();
 
       expect(result).toBe(false);
     });
@@ -405,7 +315,7 @@ describe('updater', () => {
 
       mockTauriFetch.mockResolvedValue({ ok: true });
 
-      const result = await checkAppReleaseNotes(true);
+      const result = await checkAppReleaseNotes();
 
       expect(result).toBe(true);
       expect(mockTauriFetch).toHaveBeenCalledWith('https://example.com/release-notes.json');
