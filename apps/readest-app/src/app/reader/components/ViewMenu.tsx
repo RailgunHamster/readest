@@ -131,18 +131,8 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
   const syncStatus = useCloudSyncStatus(nativeLastSyncTime);
 
   const handleSync = () => {
-    // Only Readest Cloud needs an account. With a third-party backend
-    // configured the row must sync, not bounce the user to a login they do not
-    // need (#5910).
-    if (syncStatus.needsSignIn) {
-      navigateToLogin(router);
-      setIsDropdownOpen?.(false);
-      return;
-    }
-    // One tap, every provider the user selected. Before #5910 this dispatched
-    // `sync-book-progress` alone, which only useProgressSync (Readest Cloud)
-    // and useHardcoverSync listen for — so for a third-party-only user the row
-    // did nothing at all.
+    // Account login has been removed, so there is no sign-in route to bounce
+    // to: every tap pushes through the providers the user actually selected.
     eventDispatcher.dispatch('sync-book-progress', { bookKey });
     eventDispatcher.dispatch('flush-notion-sync', { bookKey });
     eventDispatcher.dispatch('push-file-sync', { bookKey });

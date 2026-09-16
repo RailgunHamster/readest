@@ -15,13 +15,19 @@ describe('isTTSCacheInPlan', () => {
   });
 });
 
-describe('isTTSCacheAllowed (premium paywall)', () => {
-  test('downloading TTS audio for offline playback requires a paid plan', () => {
-    expect(TTS_CACHE_REQUIRES_PREMIUM).toBe(true);
-    expect(isTTSCacheAllowed('free', false)).toBe(false);
+describe('isTTSCacheAllowed (premium paywall disabled)', () => {
+  // Account login and the plan paywalls were removed from this fork, so the
+  // master switch is off and every caller is entitled; `isTTSCacheInPlan`
+  // stays as the plan-shaped predicate the switch would fall back to.
+  test('the paywall is switched off', () => {
+    expect(TTS_CACHE_REQUIRES_PREMIUM).toBe(false);
+  });
+
+  test('every plan can download TTS audio, including free and storage-only buyers', () => {
+    expect(isTTSCacheAllowed('free', false)).toBe(true);
     expect(isTTSCacheAllowed('plus', false)).toBe(true);
     expect(isTTSCacheAllowed('pro', false)).toBe(true);
-    expect(isTTSCacheAllowed('purchase', false)).toBe(false);
+    expect(isTTSCacheAllowed('purchase', false)).toBe(true);
   });
 });
 
@@ -35,7 +41,7 @@ describe('isTTSCacheAllowed — customization unlock', () => {
     expect(isTTSCacheAllowed('purchase', true)).toBe(true);
   });
 
-  test('does not entitle a storage-only buyer after the grace period', () => {
-    expect(isTTSCacheAllowed('purchase', false)).toBe(false);
+  test('the disabled paywall entitles a storage-only buyer too', () => {
+    expect(isTTSCacheAllowed('purchase', false)).toBe(true);
   });
 });

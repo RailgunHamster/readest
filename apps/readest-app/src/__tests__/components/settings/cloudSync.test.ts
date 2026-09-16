@@ -30,13 +30,19 @@ describe('isCloudSyncInPlan', () => {
   });
 });
 
-describe('isCloudSyncAllowed (premium paywall)', () => {
-  test('third-party cloud sync requires a paid plan', () => {
-    expect(CLOUD_SYNC_REQUIRES_PREMIUM).toBe(true);
-    expect(isCloudSyncAllowed('free', false)).toBe(false);
+describe('isCloudSyncAllowed (premium paywall disabled)', () => {
+  // Account login and the plan paywalls were removed from this fork, so the
+  // master switch is off and every caller is entitled; `isCloudSyncInPlan`
+  // stays as the plan-shaped predicate the switch would fall back to.
+  test('the paywall is switched off', () => {
+    expect(CLOUD_SYNC_REQUIRES_PREMIUM).toBe(false);
+  });
+
+  test('every plan can sync, including free and storage-only buyers', () => {
+    expect(isCloudSyncAllowed('free', false)).toBe(true);
     expect(isCloudSyncAllowed('plus', false)).toBe(true);
     expect(isCloudSyncAllowed('pro', false)).toBe(true);
-    expect(isCloudSyncAllowed('purchase', false)).toBe(false);
+    expect(isCloudSyncAllowed('purchase', false)).toBe(true);
   });
 });
 
@@ -289,7 +295,7 @@ describe('isCloudSyncAllowed — customization unlock', () => {
     expect(isCloudSyncAllowed('purchase', true)).toBe(true);
   });
 
-  test('does not entitle a storage-only buyer after the grace period', () => {
-    expect(isCloudSyncAllowed('purchase', false)).toBe(false);
+  test('the disabled paywall entitles a storage-only buyer too', () => {
+    expect(isCloudSyncAllowed('purchase', false)).toBe(true);
   });
 });

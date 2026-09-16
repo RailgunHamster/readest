@@ -147,7 +147,7 @@ describe('ViewMenu sync row (issue #5910)', () => {
     expect(mockNavigateToLogin).not.toHaveBeenCalled();
   });
 
-  it('still routes to login when Readest Cloud is the only provider', () => {
+  it('pushes through even when a lone Readest Cloud provider wants a sign-in', () => {
     mockSyncStatus = {
       providers: [
         { kind: 'readest', name: 'Readest Cloud', lastSyncedAt: 0, syncing: false, failed: false },
@@ -162,8 +162,10 @@ describe('ViewMenu sync row (issue #5910)', () => {
     render(<ViewMenu bookKey='book-1' />);
     fireEvent.click(screen.getByText('Sign in to Sync'));
 
-    expect(mockNavigateToLogin).toHaveBeenCalled();
-    expect(mockDispatch.mock.calls.map((call) => call[0])).not.toContain('push-file-sync');
+    // Account login was removed from this fork, so `needsSignIn` no longer has
+    // a route to bounce to: the tap always runs the providers.
+    expect(mockNavigateToLogin).not.toHaveBeenCalled();
+    expect(mockDispatch.mock.calls.map((call) => call[0])).toContain('push-file-sync');
     // A lone Readest Cloud provider is not worth naming — the row means what it
     // always meant.
     expect(screen.queryByText('Synced via {{provider}}')).toBeNull();

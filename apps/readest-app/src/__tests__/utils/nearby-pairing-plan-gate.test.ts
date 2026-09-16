@@ -19,17 +19,18 @@ describe('isNearbyPairingInPlan', () => {
   });
 });
 
-describe('isNearbyPairingAllowed (premium paywall)', () => {
-  test('pairing for confirmation-free drops requires a paid plan', () => {
-    expect(NEARBY_PAIRING_REQUIRES_PREMIUM).toBe(true);
-    expect(isNearbyPairingAllowed('free', false)).toBe(false);
-    expect(isNearbyPairingAllowed('plus', false)).toBe(true);
-    expect(isNearbyPairingAllowed('pro', false)).toBe(true);
-    expect(isNearbyPairingAllowed('purchase', false)).toBe(false);
+describe('isNearbyPairingAllowed (premium paywall disabled)', () => {
+  // Account login and the plan paywalls were removed from this fork, so the
+  // master switch is off and every caller is entitled; `isNearbyPairingInPlan`
+  // stays as the plan-shaped predicate the switch would fall back to.
+  test('the paywall is switched off', () => {
+    expect(NEARBY_PAIRING_REQUIRES_PREMIUM).toBe(false);
   });
 
-  test('the Full Customization unlock entitles a free user', () => {
-    expect(isNearbyPairingAllowed('free', true)).toBe(true);
-    expect(isNearbyPairingAllowed('purchase', true)).toBe(true);
+  test('every plan can pair, including free and storage-only buyers', () => {
+    expect(isNearbyPairingAllowed('free', false)).toBe(true);
+    expect(isNearbyPairingAllowed('plus', false)).toBe(true);
+    expect(isNearbyPairingAllowed('pro', false)).toBe(true);
+    expect(isNearbyPairingAllowed('purchase', false)).toBe(true);
   });
 });

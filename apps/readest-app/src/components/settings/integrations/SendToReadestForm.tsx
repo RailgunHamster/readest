@@ -12,7 +12,6 @@ import {
   getUserProfilePlan,
   isEmailInPlan,
 } from '@/utils/access';
-import { navigateToLogin, navigateToProfile } from '@/utils/nav';
 import { eventDispatcher } from '@/utils/event';
 import type { UserPlan } from '@/types/quota';
 import type { DBSendAllowedSender, DBSendInboxItem } from '@/types/sendRecords';
