@@ -35,7 +35,7 @@ const projectYml = stripYamlComments(
 // The rule is an NSPredicate string; collapse whitespace so clause checks
 // don't depend on how the YAML folds it.
 const activationRule = (() => {
-  const match = projectYml.match(/NSExtensionActivationRule:\s*>-\n((?:\s{16,}.*\n)+)/);
+  const match = projectYml.match(/NSExtensionActivationRule:\s*>-\r?\n((?:\s{16,}.*\r?\n)+)/);
   return match ? match[1]!.replace(/\s+/g, ' ').trim() : '';
 })();
 

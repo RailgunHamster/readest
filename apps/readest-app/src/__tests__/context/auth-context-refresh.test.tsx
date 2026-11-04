@@ -14,26 +14,13 @@ vi.mock('@/utils/supabase', () => ({
 vi.mock('posthog-js', () => ({ default: { identify: vi.fn() } }));
 afterEach(cleanup);
 
-it.each([
-  {
-    name: 'success',
-    response: { data: { session: { access_token: 'test-token' } }, error: null },
-    expected: true,
-  },
-  {
-    name: 'API error',
-    response: { data: { session: null }, error: new Error('refresh failed') },
-    expected: false,
-  },
-  { name: 'missing session', response: { data: { session: null }, error: null }, expected: false },
-])('reports refresh $name to its caller', async ({ response, expected }) => {
-  refreshSession.mockResolvedValue(response);
+it('resolves false without refreshing a remote session or changing local auth', async () => {
   const { result } = renderHook(useAuth, { wrapper: AuthProvider });
-  expect(await result.current.refresh()).toBe(expected);
-});
+  const { token, user } = result.current;
 
-it('reports a rejected refresh to its caller', async () => {
-  refreshSession.mockRejectedValue(new Error('offline'));
-  const { result } = renderHook(useAuth, { wrapper: AuthProvider });
-  expect(await result.current.refresh()).toBe(false);
+  await expect(result.current.refresh()).resolves.toBe(false);
+
+  expect(refreshSession).not.toHaveBeenCalled();
+  expect(result.current.token).toBe(token);
+  expect(result.current.user).toBe(user);
 });

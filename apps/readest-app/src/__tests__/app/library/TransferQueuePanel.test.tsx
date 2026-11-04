@@ -118,14 +118,20 @@ describe('TransferQueuePanel Download All', () => {
     expect(screen.queryByLabelText('Download All')).toBeNull();
   });
 
-  it('is hidden when the only file provider is paused', () => {
+  it('queues downloads with a file provider on the free plan', () => {
+    setCachedUserPlan('free');
     withSettings({
       readestCloud: { enabled: false },
       s3: { enabled: true },
     } as Partial<SystemSettings>);
     useLibraryStore.setState({ getVisibleLibrary: () => [cloudOnlyBook] });
+    const queueDownload = vi.spyOn(transferManager, 'queueDownload').mockReturnValue('t-1');
+
     render(<TransferQueuePanel />);
-    expect(screen.queryByLabelText('Download All')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Download All'));
+
+    expect(queueDownload).toHaveBeenCalledExactlyOnceWith(cloudOnlyBook, undefined, true);
+    expect(screen.queryByLabelText('Upload All')).toBeNull();
   });
 
   // A library-wide download would otherwise toast "Book downloaded" once per
