@@ -20,7 +20,6 @@ import {
   RiAppleLine,
   RiHeadphoneLine,
 } from 'react-icons/ri';
-import { useAppRouter } from '@/hooks/useAppRouter';
 import { useEnv } from '@/context/EnvContext';
 import { useAuth } from '@/context/AuthContext';
 import { useTranslation } from '@/hooks/useTranslation';

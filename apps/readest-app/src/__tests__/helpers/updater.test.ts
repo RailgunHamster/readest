@@ -211,7 +211,7 @@ describe('updater', () => {
           }),
       });
 
-      const result = await checkForAppUpdates(dummyTranslate, false);
+      const result = await checkForAppUpdates(dummyTranslate);
 
       expect(result).toBe(true);
       expect(mockSetUpdaterWindowVisible).toHaveBeenCalledWith(true, '2.0.0', '1.0.0');
@@ -230,7 +230,7 @@ describe('updater', () => {
           }),
       });
 
-      await checkForAppUpdates(dummyTranslate, false);
+      await checkForAppUpdates(dummyTranslate);
 
       expect(mockSetUpdaterWindowVisible).not.toHaveBeenCalled();
     });

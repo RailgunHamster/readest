@@ -30,7 +30,6 @@ import { useBookDataStore } from '@/store/bookDataStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { TranslationFunc, useTranslation } from '@/hooks/useTranslation';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
-import { getLanguageName } from '@/utils/lang';
 import { formatPlaybackTime } from '@/utils/time';
 import { useVoicePreview } from '@/hooks/useVoicePreview';
 import { getBookProgress } from '@/store/readerProgressStore';
@@ -739,7 +738,9 @@ const TTSPlayerSheet = ({
             groups={voiceGroups}
             selected={{ voiceId: selectedVoice }}
             onSelect={(_group, voice) => handleSelectVoice(voice.id, voice.lang)}
-            onUpgrade={handleUpgrade}
+            // Readest Voice premium voices stay locked without the account
+            // system; there is no upgrade route to offer in this fork.
+            onUpgrade={() => {}}
             preview={voicePreview}
           />
         </div>

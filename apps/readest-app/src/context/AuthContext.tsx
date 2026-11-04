@@ -58,7 +58,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   // Account login was removed: no remote session to refresh, so this is a
   // no-op that keeps the AuthContextType contract intact.
-  const refresh = useCallback(() => {}, []);
+  const refresh = useCallback(async () => false, []);
 
   const value = useMemo(
     () => ({ token, user, login, logout, refresh }),
