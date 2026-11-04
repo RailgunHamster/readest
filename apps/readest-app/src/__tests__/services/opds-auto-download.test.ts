@@ -63,6 +63,7 @@ import { saveSubscriptionState, loadSubscriptionState } from '@/services/opds/su
 import { upsertOPDSSourceMapping } from '@/services/opds/sourceMap';
 import { applyOPDSCover } from '@/services/opds/cover';
 import { downloadFile } from '@/libs/storage';
+import { MAX_RETRY_ATTEMPTS, PERSIST_BATCH_SIZE } from '@/services/opds/types';
 
 const createMockAppService = () =>
   ({
@@ -145,17 +146,11 @@ describe('OPDS auto-download orchestrator', () => {
     });
   });
 
-  it('downloads with skipSslVerification like the manual download path', async () => {
-    // The manual OPDS download (page.tsx handleDownload) passes
-    // skipSslVerification as a workaround for self-signed/private-CA OPDS
-    // servers (#2871): the native download_file validates TLS with rustls,
-    // which ignores the OS trust store, while the feed fetch and auth probe
-    // go through the http plugin with acceptInvalidCerts. Without the same
-    // flag here, auto-download dies in the TLS handshake on servers where
-    // manual download works (#4988).
-    const catalogs: OPDSCatalog[] = [
-      { id: 'cat-1', name: 'Shelf', url: 'https://shelf.example.com/opds', autoDownload: true },
-    ];
+  it('skips TLS verification on the download only when the catalog allows self-signed certs', async () => {
+    // The native download_file validates TLS with rustls, which ignores the OS
+    // trust store, so a self-signed/private-CA OPDS server needs the catalog's
+    // opt-in for downloads too, not just for the feed fetch (#2871, #4988).
+    // Catalogs saved before the option existed keep the old behavior.
     vi.mocked(checkFeedForNewItems).mockResolvedValue([
       {
         entryId: 'urn:shelf:1',
@@ -165,12 +160,47 @@ describe('OPDS auto-download orchestrator', () => {
         baseURL: 'https://shelf.example.com/opds',
       },
     ]);
+    const catalog: OPDSCatalog = {
+      id: 'cat-1',
+      name: 'Shelf',
+      url: 'https://shelf.example.com/opds',
+      autoDownload: true,
+    };
 
-    await syncSubscribedCatalogs(catalogs, appService, []);
+    for (const [allowSelfSignedCert, expected] of [
+      [false, false],
+      [true, true],
+      [undefined, true],
+    ] as const) {
+      vi.mocked(downloadFile).mockClear();
+      await syncSubscribedCatalogs([{ ...catalog, allowSelfSignedCert }], appService, []);
+      expect(vi.mocked(downloadFile).mock.calls[0]![0]).toMatchObject({
+        skipSslVerification: expected,
+      });
+    }
+  });
 
-    expect(downloadFile).toHaveBeenCalledTimes(1);
+  it("verifies a download the feed points at on another origin, whatever the catalog's choice", async () => {
+    vi.mocked(checkFeedForNewItems).mockResolvedValue([
+      {
+        entryId: 'urn:shelf:1',
+        title: 'Issue 1',
+        acquisitionHref: 'https://cdn.example.net/dl/1.epub',
+        mimeType: 'application/epub+zip',
+        baseURL: 'https://shelf.example.com/opds',
+      },
+    ]);
+    const catalog: OPDSCatalog = {
+      id: 'cat-1',
+      name: 'Shelf',
+      url: 'https://shelf.example.com/opds',
+      autoDownload: true,
+      allowSelfSignedCert: true,
+    };
+
+    await syncSubscribedCatalogs([catalog], appService, []);
     expect(vi.mocked(downloadFile).mock.calls[0]![0]).toMatchObject({
-      skipSslVerification: true,
+      skipSslVerification: false,
     });
   });
 
@@ -438,5 +468,128 @@ describe('OPDS auto-download orchestrator', () => {
     for (const call of vi.mocked(saveSubscriptionState).mock.calls) {
       expect((call[1] as OPDSSubscriptionState).knownEntryIds).not.toContain('urn:shelf:1');
     }
+  });
+
+  // Regression (large first sync on memory-constrained devices): a catalog with
+  // many entries must persist progress WHILE downloading, not only after every
+  // item has resolved. Android's low-memory killer terminates the app partway
+  // through a several-hundred-book first sync; if state is written only at the
+  // end, every completed import is discarded and the next run restarts from
+  // zero, so the sync can never converge no matter how often it is retried.
+  it('persists progress incrementally during a large sync', async () => {
+    freshStatePerLoad();
+    const TOTAL = PERSIST_BATCH_SIZE * 3;
+    const catalogs: OPDSCatalog[] = [
+      { id: 'cat-1', name: 'Shelf', url: 'https://shelf.example.com/opds', autoDownload: true },
+    ];
+    const pendingItems: PendingItem[] = Array.from({ length: TOTAL }, (_, i) => ({
+      entryId: `urn:shelf:${i}`,
+      title: `Book ${i}`,
+      acquisitionHref: `/dl/${i}.epub`,
+      mimeType: 'application/epub+zip',
+      baseURL: 'https://shelf.example.com/opds',
+    }));
+    vi.mocked(checkFeedForNewItems).mockResolvedValue(pendingItems);
+
+    let completed = 0;
+    const completedAtSave: number[] = [];
+    const knownAtSave: number[] = [];
+    vi.mocked(downloadFile).mockImplementation(async () => {
+      completed += 1;
+      return { 'content-disposition': '' };
+    });
+    vi.mocked(saveSubscriptionState).mockImplementation(async (_appService, state) => {
+      completedAtSave.push(completed);
+      knownAtSave.push(state.knownEntryIds.length);
+    });
+
+    await syncSubscribedCatalogs(catalogs, appService, []);
+
+    // On the unbatched implementation there is a single save at item TOTAL, so
+    // a kill at item N loses all N. Bounding the loss means one save per batch,
+    // the first landing as soon as a batch's worth of items has resolved.
+    expect(completedAtSave).toEqual([PERSIST_BATCH_SIZE, PERSIST_BATCH_SIZE * 2, TOTAL]);
+    // Each save has to carry the entries earned so far, not an empty marker.
+    expect(knownAtSave).toEqual([PERSIST_BATCH_SIZE, PERSIST_BATCH_SIZE * 2, TOTAL]);
+  });
+
+  it('still reports books from batches committed before a later batch failed', async () => {
+    // Once a batch is persisted its entries are in knownEntryIds, so no later
+    // sync rediscovers them. Dropping those books with the exception would
+    // mean they are never queued for cloud upload — they are already on disk,
+    // so they have to reach the caller even though the catalog run failed.
+    freshStatePerLoad();
+    const catalogs: OPDSCatalog[] = [
+      { id: 'cat-1', name: 'Shelf', url: 'https://shelf.example.com/opds', autoDownload: true },
+    ];
+    vi.mocked(checkFeedForNewItems).mockResolvedValue(
+      Array.from({ length: PERSIST_BATCH_SIZE * 2 }, (_, i) => ({
+        entryId: `urn:shelf:${i}`,
+        title: `Book ${i}`,
+        acquisitionHref: `/dl/${i}.epub`,
+        mimeType: 'application/epub+zip',
+        baseURL: 'https://shelf.example.com/opds',
+      })),
+    );
+    vi.mocked(saveSubscriptionState).mockResolvedValue(undefined);
+    const onBooksImported = vi
+      .fn<(books: Book[]) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('disk full'));
+
+    const result = await syncSubscribedCatalogs(catalogs, appService, [], onBooksImported);
+
+    expect(result.errors).toHaveLength(1);
+    expect(result.newBooks).toHaveLength(PERSIST_BATCH_SIZE);
+  });
+
+  it('keeps counting retry attempts for an entry in a later persist batch', async () => {
+    // Retry items are appended after the freshly-discovered ones, so on a
+    // large catalog they land past the first batch boundary. The attempt
+    // counter must still come from the state as it was loaded: reading
+    // `state.failedEntries` again after batch 1 has reassigned it would see
+    // an array that no longer holds the retry-eligible originals, reset the
+    // count to 1, and retry the entry forever instead of giving up at
+    // MAX_RETRY_ATTEMPTS.
+    vi.mocked(loadSubscriptionState).mockImplementation(async (_appService, catalogId) => ({
+      catalogId,
+      lastCheckedAt: 0,
+      knownEntryIds: [],
+      failedEntries: [
+        {
+          entryId: 'urn:shelf:doomed',
+          href: '/dl/doomed.epub',
+          title: 'Doomed Book',
+          attempts: MAX_RETRY_ATTEMPTS - 1,
+          lastAttemptAt: 0, // far in the past, retry eligible
+        },
+      ],
+    }));
+    const catalogs: OPDSCatalog[] = [
+      { id: 'cat-1', name: 'Shelf', url: 'https://shelf.example.com/opds', autoDownload: true },
+    ];
+    // A full first batch of healthy entries pushes the retry item into the second.
+    vi.mocked(checkFeedForNewItems).mockResolvedValue(
+      Array.from({ length: PERSIST_BATCH_SIZE }, (_, i) => ({
+        entryId: `urn:shelf:${i}`,
+        title: `Book ${i}`,
+        acquisitionHref: `/dl/${i}.epub`,
+        mimeType: 'application/epub+zip',
+        baseURL: 'https://shelf.example.com/opds',
+      })),
+    );
+    vi.mocked(downloadFile).mockImplementation(async ({ url }) => {
+      if (url?.includes('doomed.epub')) throw new Error('still unreachable');
+      return { 'content-disposition': '' };
+    });
+
+    await syncSubscribedCatalogs(catalogs, appService, []);
+
+    const savedState = vi
+      .mocked(saveSubscriptionState)
+      .mock.calls.at(-1)![1] as OPDSSubscriptionState;
+    // Third strike: permanently skipped, not queued for a fourth attempt.
+    expect(savedState.failedEntries.map((fe) => fe.entryId)).not.toContain('urn:shelf:doomed');
+    expect(savedState.knownEntryIds).toContain('urn:shelf:doomed');
   });
 });

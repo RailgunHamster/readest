@@ -9,7 +9,7 @@ interface AuthContextType {
   user: User | null;
   login: (token: string, user: User) => void;
   logout: () => void;
-  refresh: () => void;
+  refresh: () => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -56,6 +56,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     // No remote account to sign out of; keep the local anonymous identity.
   }, []);
 
+  // Account login was removed: no remote session to refresh, so this is a
+  // no-op that keeps the AuthContextType contract intact.
   const refresh = useCallback(() => {}, []);
 
   const value = useMemo(

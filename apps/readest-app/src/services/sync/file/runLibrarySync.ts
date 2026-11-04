@@ -1,4 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
+import { formatSyncFailure } from './syncResult';
+
 import type { Book } from '@/types/book';
 import type { EnvConfigType } from '@/services/environment';
 import type { ProgressHandler } from '@/utils/transfer';
@@ -59,11 +61,12 @@ export const getReadyFileSyncBackends = (
 const buildEngine = async (
   envConfig: EnvConfigType,
   kind: FileSyncBackendKind,
+  parentTransferId?: string,
 ): Promise<FileSyncEngine | null> => {
   if (!canBackendRun(kind)) return null;
   const settings = useSettingsStore.getState().settings;
   const appService = await envConfig.getAppService();
-  const fileProvider = await createFileSyncProvider(kind, settings);
+  const fileProvider = await createFileSyncProvider(kind, settings, parentTransferId);
   if (!fileProvider) return null;
   const store = createAppLocalStore({ appService, settings, envConfig });
   return new FileSyncEngine(fileProvider, store);
@@ -108,10 +111,12 @@ const syncOneBackend = async (
     },
   });
 
-  const latest = useSettingsStore.getState().settings;
-  const next = { ...latest, [key]: { ...latest[key], lastSyncedAt: Date.now() } };
-  useSettingsStore.getState().setSettings(next);
-  await appService.saveSettings(next);
+  if (!result.failures && !result.indexPushFailed) {
+    const latest = useSettingsStore.getState().settings;
+    const next = { ...latest, [key]: { ...latest[key], lastSyncedAt: Date.now() } };
+    useSettingsStore.getState().setSettings(next);
+    await appService.saveSettings(next);
+  }
   return result;
 };
 
@@ -156,8 +161,8 @@ export const runFileLibrarySyncPass = async (
       if (i > 0) useFileSyncStore.getState().switchSync(kind, _('Syncing…'));
       try {
         const result = await syncOneBackend(envConfig, kind, _);
-        useFileSyncStore.getState().setLastError(kind, null);
         if (result) {
+          useFileSyncStore.getState().setLastError(kind, formatSyncFailure(result, _));
           // Spread the latest counters, but ACCUMULATE everything that reports
           // trouble — a plain spread let a healthy second mirror erase the
           // first one's failures and its unwritten index (#5900).
@@ -225,11 +230,12 @@ export const runFileBookDownload = async (
   envConfig: EnvConfigType,
   book: Book,
   onProgress?: ProgressHandler,
+  parentTransferId?: string,
 ): Promise<boolean> => {
   const backends = getActiveFileSyncBackends(useSettingsStore.getState().settings);
   for (const kind of backends) {
     try {
-      const engine = await buildEngine(envConfig, kind);
+      const engine = await buildEngine(envConfig, kind, parentTransferId);
       if (!engine) continue;
       if (!(await engine.downloadBookFile(book, onProgress))) continue;
       book.downloadedAt = Date.now();

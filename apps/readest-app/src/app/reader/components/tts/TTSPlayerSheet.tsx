@@ -14,10 +14,15 @@ import {
   MdChevronRight,
   MdSkipNext,
   MdSkipPrevious,
+  MdTextDecrease,
+  MdTextIncrease,
 } from 'react-icons/md';
 import { RiForward30Line, RiReplay15Line, RiVoiceAiFill } from 'react-icons/ri';
-import { TTSVoicesGroup } from '@/services/tts';
+import { TbArrowBarToRight } from 'react-icons/tb';
+import { TTSVoice, TTSVoicesGroup } from '@/services/tts';
 import { MEDIA_OVERLAY_VOICE_ID } from '@/services/tts/mediaOverlay';
+import type { TTSLoopState } from '@/services/tts/TTSController';
+import { saveViewSettings } from '@/helpers/settings';
 import { useEnv } from '@/context/EnvContext';
 import { useReaderStore } from '@/store/readerStore';
 import { useBookProgress } from '@/store/readerProgressStore';
@@ -27,7 +32,12 @@ import { TranslationFunc, useTranslation } from '@/hooks/useTranslation';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { getLanguageName } from '@/utils/lang';
 import { formatPlaybackTime } from '@/utils/time';
+import { useVoicePreview } from '@/hooks/useVoicePreview';
+import { getBookProgress } from '@/store/readerProgressStore';
+import { MULTILINGUAL_LANG } from '@/services/tts/types';
+import { getPagePreviewText, getSampleText } from '@/services/tts/voicePreviewText';
 import Dialog from '@/components/Dialog';
+import VoiceList from '@/components/tts/VoiceList';
 import { PageInfo } from '@/types/book';
 import { TTSPlaybackInfo } from './usePlaybackInfo';
 import { useCountdownLabel } from './useCountdownLabel';
@@ -35,6 +45,7 @@ import TTSScrubber from './TTSScrubber';
 import TTSLyricsView from './TTSLyricsView';
 import BufferingRing from './BufferingRing';
 import { TTSLyrics, useTTSLyrics } from './useTTSLyrics';
+import { usePlayerResize } from './usePlayerResize';
 import SpeedRuler, { formatRate } from './SpeedRuler';
 import TTSChaptersView from './TTSChaptersView';
 import { TTS_STOP_AT_CHAPTER_END } from '@/services/tts/TTSSessionManager';
@@ -81,9 +92,15 @@ type TTSPlayerSheetProps = {
   onTogglePlay: () => void;
   onBackward: (byMark: boolean) => void;
   onForward: (byMark: boolean) => void;
+  loopState: TTSLoopState;
+  onToggleLoop: () => void;
+  onGetLyricLoopRange: () => { start: number; end: number } | null;
   onSetRate: (rate: number) => void;
+  // The TTS clients finished initializing: until then there are no voices.
+  clientsReady: boolean;
   onGetVoices: (lang: string) => Promise<TTSVoicesGroup[]>;
-  onSetVoice: (voice: string, lang: string) => void;
+  // `resume`: start reading again with the voice (a preview stopped reading).
+  onSetVoice: (voice: string, lang: string, resume?: boolean) => void;
   onGetVoiceId: () => string;
   onSelectTimeout: (bookKey: string, value: number) => void;
   onSeek: (seconds: number) => Promise<void>;
@@ -102,6 +119,11 @@ type TTSPlayerSheetProps = {
   activeSectionIndex: number | null;
 };
 
+// Lyric line sizes (px) the A−/A+ buttons step through; 14 is the old text-sm.
+const LYRIC_FONT_SIZES = [12, 14, 16, 18, 20, 24, 28, 32, 38];
+const DEFAULT_LYRIC_FONT_SIZE = 14;
+const LYRIC_FONT_SIZE_KEY = 'ttsLyricsFontSize';
+
 // Full player sheet: cover, chapter, scrubber, transport, and one compact
 // row of speed / voice / sleep-timer buttons that drill into in-sheet
 // sub-views (dropdowns clip inside the dialog's scroll container).
@@ -119,7 +141,11 @@ const TTSPlayerSheet = ({
   onTogglePlay,
   onBackward,
   onForward,
+  loopState,
+  onToggleLoop,
+  onGetLyricLoopRange,
   onSetRate,
+  clientsReady,
   onGetVoices,
   onSetVoice,
   onGetVoiceId,
@@ -156,6 +182,14 @@ const TTSPlayerSheet = ({
   const [voiceGroups, setVoiceGroups] = useState<TTSVoicesGroup[]>([]);
   const [rate, setRate] = useState(viewSettings?.ttsRate ?? 1.0);
   const [selectedVoice, setSelectedVoice] = useState('');
+  // Previews read the page being read aloud, else a sample in the voice's
+  // language; one stops reading first, and picking a voice then resumes it.
+  const voicePreview = useVoicePreview((voice) => {
+    const pageText = getPagePreviewText(getBookProgress(bookKey)?.range, ttsLang);
+    if (pageText) return { text: pageText, lang: ttsLang };
+    const lang = voice.lang === MULTILINGUAL_LANG ? ttsLang : voice.lang;
+    return { text: getSampleText(lang), lang };
+  });
   const timerLabel = useCountdownLabel(timeoutTimestamp);
   const iconSize18 = useResponsiveSize(18);
   const iconSize24 = useResponsiveSize(24);
@@ -181,7 +215,27 @@ const TTSPlayerSheet = ({
     return chapterLabel || _('Section {{index}}', { index: activeSectionIndex + 1 });
   }, [_, activeSectionIndex, downloads.chapters, progress?.sectionLabel]);
   const isEink = viewSettings?.isEink ?? false;
+  const pauseAfterSentence = viewSettings?.ttsPauseAfterSentence ?? false;
   const coverImage = book?.coverImageUrl && !coverFailed ? book.coverImageUrl : null;
+  const resize = usePlayerResize();
+  // Storage is best-effort (it throws when the browser blocks it): the size
+  // still works for this session, it just isn't remembered.
+  const [lyricFontSize, setLyricFontSize] = useState(() => {
+    try {
+      const stored = Number(localStorage.getItem(LYRIC_FONT_SIZE_KEY));
+      return LYRIC_FONT_SIZES.includes(stored) ? stored : DEFAULT_LYRIC_FONT_SIZE;
+    } catch {
+      return DEFAULT_LYRIC_FONT_SIZE;
+    }
+  });
+  const stepLyricFontSize = (step: 1 | -1) => {
+    const next = LYRIC_FONT_SIZES[LYRIC_FONT_SIZES.indexOf(lyricFontSize) + step];
+    if (next === undefined) return;
+    setLyricFontSize(next);
+    try {
+      localStorage.setItem(LYRIC_FONT_SIZE_KEY, String(next));
+    } catch {}
+  };
 
   const lyrics = useTTSLyrics({
     bookKey,
@@ -193,6 +247,12 @@ const TTSPlayerSheet = ({
   // frame after opening; `unavailable` only pulls it back for the sections that
   // genuinely have no sheet to show (empty, or too long to render).
   const showLyrics = supportsLyrics && !lyrics.unavailable;
+  // Re-read when the loop changes or the sheet moves to another section.
+  const loopRange = useMemo(
+    () => (loopState === 'off' ? null : onGetLyricLoopRange()),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [loopState, lyrics.lines],
+  );
 
   // Books with recorded narration expose it as a voice; while it is playing
   // there is nothing to pre-download, since the audio ships with the book.
@@ -210,26 +270,28 @@ const TTSPlayerSheet = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
+  // Opened while the clients initialized: pick up the voice once they are
+  // ready, without leaving the view the user is on.
+  useEffect(() => {
+    if (isOpen && clientsReady) setSelectedVoice(onGetVoiceId());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientsReady]);
+
   useEffect(() => {
     if (!isOpen) return;
+    // A request superseded by a newer one (the clients became ready, the
+    // language changed) must not overwrite its result.
+    let current = true;
     const fetchVoices = async () => {
       const groups = await onGetVoices(ttsLang);
-      const voicesCount = groups.reduce((acc, group) => acc + group.voices.length, 0);
-      if (!groups || voicesCount === 0) {
-        setVoiceGroups([
-          {
-            id: 'no-voices',
-            name: _('Voices for {{lang}}', { lang: getLanguageName(ttsLang) }),
-            voices: [],
-          },
-        ]);
-      } else {
-        setVoiceGroups(groups);
-      }
+      if (current) setVoiceGroups(groups);
     };
     fetchVoices();
+    return () => {
+      current = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, ttsLang]);
+  }, [isOpen, ttsLang, clientsReady]);
 
   const handleSelectRate = (value: number) => {
     setRate(value);
@@ -249,8 +311,17 @@ const TTSPlayerSheet = ({
     saveSettings(envConfig, settings);
   };
 
+  // A preview plays only while the voice list is up.
+  const { stop: stopPreview, clearPausedReading } = voicePreview;
+  useEffect(() => {
+    if (!isOpen || view !== 'voice') stopPreview();
+  }, [isOpen, view, stopPreview]);
+  useEffect(() => {
+    if (isPlaying) clearPausedReading();
+  }, [isPlaying, clearPausedReading]);
+
   const handleSelectVoice = (voice: string, lang: string) => {
-    onSetVoice(voice, lang);
+    onSetVoice(voice, lang, voicePreview.pausedReading);
     setSelectedVoice(voice);
     const vs = getViewSettings(bookKey)!;
     vs.ttsVoice = voice;
@@ -269,16 +340,19 @@ const TTSPlayerSheet = ({
     setView('main');
   };
 
-  // The per-chapter download view is available to everyone; there is no
-  // upgrade or sign-in route to offer.
+  // The per-chapter download view is available to everyone; account/plan
+  // gating was removed so there is no upgrade or sign-in route to offer.
   const handleOpenDownloads = () => {
     setView('chapters');
   };
 
   const timeoutOptions = getTTSTimeoutOptions(_);
-  const currentVoiceName = voiceGroups
+  // A name a user's own service gave is shown as is; built-in names are UI strings.
+  const voiceName = (item: TTSVoice | TTSVoicesGroup) =>
+    item.literalName ? item.name : _(item.name);
+  const currentVoice = voiceGroups
     .flatMap((group) => group.voices)
-    .find((voice) => voice.id === selectedVoice)?.name;
+    .find((voice) => voice.id === selectedVoice);
   // Armed timer shows its live countdown on the button; the chapter-end mode
   // has no countdown so it just names itself; otherwise the button falls
   // back to naming the feature (the alarm icon already carries the
@@ -300,6 +374,17 @@ const TTSPlayerSheet = ({
   const prevSmallLabel = audioTransport ? _('Back 15 Seconds') : _('Previous Sentence');
   const nextSmallLabel = audioTransport ? _('Forward 30 Seconds') : _('Next Sentence');
   const nextLargeLabel = audioTransport ? _('Next Chapter') : _('Next Paragraph');
+  const loopLabel =
+    loopState === 'off'
+      ? _('Set Repeat Start (A)')
+      : loopState === 'a'
+        ? _('Set Repeat End (B)')
+        : _('Clear A-B Repeat');
+  const modeButtonClass = (active: boolean) =>
+    clsx(
+      'flex h-9 min-w-9 items-center justify-center rounded-full px-1.5',
+      active ? 'bg-base-300 eink-bordered' : 'text-base-content/60',
+    );
 
   const header =
     view === 'main' ? (
@@ -349,7 +434,13 @@ const TTSPlayerSheet = ({
       snapHeight={showLyrics ? 0.8 : 0.65}
       title={_('Read Aloud')}
       header={header}
-      boxClassName='sm:h-auto! sm:max-h-[85%]! sm:w-[420px]! sm:min-w-0!'
+      // The voice list keeps one height, so folding a group never resizes the
+      // sheet; the other views fit their content. A size dragged out with the
+      // corner grip (usePlayerResize) overrides both, up to the whole window.
+      boxClassName={clsx(
+        'sm:max-h-[min(var(--tts-player-h,85%),100%)]! sm:w-[var(--tts-player-w,420px)]! sm:min-w-0! sm:max-w-full!',
+        view === 'voice' ? 'sm:h-[var(--tts-player-h,85%)]!' : 'sm:h-[var(--tts-player-h,auto)]!',
+      )}
       contentClassName='px-4! sm:px-4! mt-[-4px]'
       onClose={onClose}
     >
@@ -363,7 +454,7 @@ const TTSPlayerSheet = ({
             // The lyric sheet is the one element here that can take whatever
             // height is left, so it claims it — and the transport below stays
             // put instead of being pushed into a scroll.
-            showLyrics && 'h-full sm:h-auto',
+            showLyrics && (resize.sized ? 'h-full' : 'h-full sm:h-auto'),
           )}
         >
           {/* With lyrics the artwork steps aside into a thumbnail row so the
@@ -400,11 +491,39 @@ const TTSPlayerSheet = ({
                 </span>
               )}
             </div>
+            {showLyrics && (
+              // sm:me-8 clears the desktop close button in the box's top-end corner.
+              <div className='flex shrink-0 items-center self-end sm:me-8'>
+                {(
+                  [
+                    [-1, _('Decrease font size'), MdTextDecrease],
+                    [1, _('Increase font size'), MdTextIncrease],
+                  ] as const
+                ).map(([step, label, Icon]) => (
+                  <button
+                    key={step}
+                    type='button'
+                    aria-label={label}
+                    title={label}
+                    disabled={
+                      LYRIC_FONT_SIZES[LYRIC_FONT_SIZES.indexOf(lyricFontSize) + step] === undefined
+                    }
+                    onClick={() => stepLyricFontSize(step)}
+                    className='text-base-content/70 hover:text-base-content disabled:text-base-content/25 flex items-end px-1.5 pt-2 leading-none'
+                  >
+                    <Icon size={iconSize18} />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           {showLyrics && (
             <TTSLyricsView
+              fill={resize.sized}
+              fontSize={lyricFontSize}
               lines={lyrics.lines}
               activeIndex={lyrics.activeIndex}
+              loopRange={loopRange}
               buffering={buffering}
               isEink={isEink}
               onGetLyricPage={onGetLyricPage}
@@ -426,71 +545,118 @@ const TTSPlayerSheet = ({
               </span>
             )
           )}
-          <div dir='ltr' className='flex items-center justify-center gap-1'>
-            <button
-              type='button'
-              className='rounded-full p-2'
-              title={prevLargeLabel}
-              aria-label={prevLargeLabel}
-              onClick={() => onBackward(false)}
-            >
-              {audioTransport ? (
-                <MdSkipPrevious size={iconSize24} />
-              ) : (
-                <MdKeyboardDoubleArrowLeft size={iconSize24} />
-              )}
-            </button>
-            <button
-              type='button'
-              className='rounded-full p-2'
-              title={prevSmallLabel}
-              aria-label={prevSmallLabel}
-              onClick={() => onBackward(true)}
-            >
-              {audioTransport ? (
-                <RiReplay15Line size={iconSize24} />
-              ) : (
-                <MdKeyboardArrowLeft size={iconSize28} />
-              )}
-            </button>
-            <button
-              type='button'
-              className='btn btn-primary btn-circle relative mx-2 h-14 min-h-14 w-14'
-              aria-label={isPlaying ? _('Pause') : _('Play')}
-              aria-busy={buffering}
-              onClick={onTogglePlay}
-            >
-              {isPlaying ? <MdOutlinePause size={iconSize32} /> : <MdPlayArrow size={iconSize32} />}
-              {/* Inside the button's edge, so it reads against the fill rather
+          <div dir='ltr' className='flex w-full items-center justify-between'>
+            {/* Sentence-by-sentence and A-B repeat step by sentence, which a
+                paired audiobook does not have. */}
+            {!audioTransport && (
+              <button
+                type='button'
+                className={modeButtonClass(pauseAfterSentence)}
+                title={_('Pause After Each Sentence')}
+                aria-label={_('Pause After Each Sentence')}
+                aria-pressed={pauseAfterSentence}
+                onClick={() =>
+                  saveViewSettings(
+                    envConfig,
+                    bookKey,
+                    'ttsPauseAfterSentence',
+                    !pauseAfterSentence,
+                    false,
+                    false,
+                  )
+                }
+              >
+                <TbArrowBarToRight size={iconSize18} />
+              </button>
+            )}
+            <div className='flex flex-1 items-center justify-center gap-1'>
+              <button
+                type='button'
+                className='rounded-full p-2'
+                title={prevLargeLabel}
+                aria-label={prevLargeLabel}
+                onClick={() => onBackward(false)}
+                disabled={!clientsReady}
+              >
+                {audioTransport ? (
+                  <MdSkipPrevious size={iconSize24} />
+                ) : (
+                  <MdKeyboardDoubleArrowLeft size={iconSize24} />
+                )}
+              </button>
+              <button
+                type='button'
+                className='rounded-full p-2'
+                title={prevSmallLabel}
+                aria-label={prevSmallLabel}
+                onClick={() => onBackward(true)}
+                disabled={!clientsReady}
+              >
+                {audioTransport ? (
+                  <RiReplay15Line size={iconSize24} />
+                ) : (
+                  <MdKeyboardArrowLeft size={iconSize28} />
+                )}
+              </button>
+              <button
+                type='button'
+                className='btn btn-contrast btn-circle relative mx-2 h-14 min-h-14 w-14'
+                aria-label={isPlaying ? _('Pause') : _('Play')}
+                aria-busy={buffering}
+                onClick={onTogglePlay}
+                disabled={!clientsReady}
+              >
+                {isPlaying ? (
+                  <MdOutlinePause size={iconSize32} />
+                ) : (
+                  <MdPlayArrow size={iconSize32} />
+                )}
+                {/* Inside the button's edge, so it reads against the fill rather
                   than against whatever the sheet puts behind it. */}
-              {buffering && <BufferingRing size={50} isEink={isEink} />}
-            </button>
-            <button
-              type='button'
-              className='rounded-full p-2'
-              title={nextSmallLabel}
-              aria-label={nextSmallLabel}
-              onClick={() => onForward(true)}
-            >
-              {audioTransport ? (
-                <RiForward30Line size={iconSize24} />
-              ) : (
-                <MdKeyboardArrowRight size={iconSize28} />
-              )}
-            </button>
-            <button
-              type='button'
-              className='rounded-full p-2'
-              title={nextLargeLabel}
-              aria-label={nextLargeLabel}
-              onClick={() => onForward(false)}
-            >
-              {audioTransport ? (
-                <MdSkipNext size={iconSize24} />
-              ) : (
-                <MdKeyboardDoubleArrowRight size={iconSize24} />
-              )}
-            </button>
+                {buffering && <BufferingRing size={50} isEink={isEink} />}
+              </button>
+              <button
+                type='button'
+                className='rounded-full p-2'
+                title={nextSmallLabel}
+                aria-label={nextSmallLabel}
+                onClick={() => onForward(true)}
+                disabled={!clientsReady}
+              >
+                {audioTransport ? (
+                  <RiForward30Line size={iconSize24} />
+                ) : (
+                  <MdKeyboardArrowRight size={iconSize28} />
+                )}
+              </button>
+              <button
+                type='button'
+                className='rounded-full p-2'
+                title={nextLargeLabel}
+                aria-label={nextLargeLabel}
+                onClick={() => onForward(false)}
+                disabled={!clientsReady}
+              >
+                {audioTransport ? (
+                  <MdSkipNext size={iconSize24} />
+                ) : (
+                  <MdKeyboardDoubleArrowRight size={iconSize24} />
+                )}
+              </button>
+            </div>
+            {!audioTransport && (
+              <button
+                type='button'
+                className={modeButtonClass(loopState !== 'off')}
+                title={loopLabel}
+                aria-label={loopLabel}
+                onClick={onToggleLoop}
+              >
+                <span className='text-sm font-semibold'>
+                  A-<span className={clsx(loopState === 'a' && 'opacity-40')}>B</span>
+                </span>
+              </button>
+            )}
           </div>
           <div className='flex w-full gap-2'>
             <button
@@ -512,7 +678,7 @@ const TTSPlayerSheet = ({
             >
               <RiVoiceAiFill size={iconSize18} />
               <span className='text-base-content/60 max-w-full truncate px-1 text-xs'>
-                {currentVoiceName ? _(currentVoiceName) : _('Voice')}
+                {currentVoice?.name ? voiceName(currentVoice) : _('Voice')}
               </span>
             </button>
             <button
@@ -568,42 +734,14 @@ const TTSPlayerSheet = ({
         </div>
       )}
       {view === 'voice' && (
-        <div className='flex w-full flex-col pb-4'>
-          {voiceGroups.map((voiceGroup) => (
-            <div key={voiceGroup.id}>
-              <div className='text-base-content/60 px-2 py-1 text-sm sm:text-xs'>
-                {/* A single-voice group (a book's own narrator) would otherwise
-                    read "Narration: 1 voices". */}
-                {voiceGroup.voices.length === 1
-                  ? _(voiceGroup.name)
-                  : _('{{engine}}: {{count}} voices', {
-                      engine: _(voiceGroup.name),
-                      count: voiceGroup.voices.length,
-                    })}
-              </div>
-              {voiceGroup.voices.map((voice) => (
-                <button
-                  key={`${voiceGroup.id}-${voice.id}`}
-                  type='button'
-                  disabled={voice.disabled}
-                  onClick={() => handleSelectVoice(voice.id, voice.lang)}
-                  className='flex w-full items-center gap-2 rounded-lg px-2 py-2 text-start'
-                >
-                  <span className='flex h-6 w-6 items-center justify-center'>
-                    {selectedVoice === voice.id && <MdCheck className='text-base-content' />}
-                  </span>
-                  <span
-                    className={clsx(
-                      'overflow-hidden text-ellipsis text-base sm:text-sm',
-                      voice.disabled && 'text-base-content/40',
-                    )}
-                  >
-                    {_(voice.name)}
-                  </span>
-                </button>
-              ))}
-            </div>
-          ))}
+        <div className='settings-content flex w-full flex-col pb-4 pt-1'>
+          <VoiceList
+            groups={voiceGroups}
+            selected={{ voiceId: selectedVoice }}
+            onSelect={(_group, voice) => handleSelectVoice(voice.id, voice.lang)}
+            onUpgrade={handleUpgrade}
+            preview={voicePreview}
+          />
         </div>
       )}
       {view === 'timer' && (
@@ -623,6 +761,23 @@ const TTSPlayerSheet = ({
           ))}
         </div>
       )}
+      {/* Pointer-only affordance in the box's bottom-end corner (it is the
+          containing block: the body wrapper is not positioned). */}
+      <div
+        {...resize.gripProps}
+        data-tts-player-resize
+        aria-hidden
+        className='text-base-content/40 absolute bottom-1 end-1 z-20 hidden h-4 w-4 cursor-nwse-resize touch-none sm:block rtl:cursor-nesw-resize'
+      >
+        <svg viewBox='0 0 16 16' className='h-full w-full rtl:-scale-x-100'>
+          <path
+            d='M15 6 6 15M15 11l-4 4'
+            stroke='currentColor'
+            strokeWidth='1.5'
+            strokeLinecap='round'
+          />
+        </svg>
+      </div>
     </Dialog>
   );
 };

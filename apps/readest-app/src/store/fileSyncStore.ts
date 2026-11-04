@@ -141,9 +141,7 @@ export const useFileSyncStore = create<FileSyncState>((set, get) => ({
     })),
 
   setLastError: (kind, message) =>
-    set((s) => ({
-      lastErrorByKind: { ...s.lastErrorByKind, [kind]: message },
-    })),
+    set((s) => ({ lastErrorByKind: { ...s.lastErrorByKind, [kind]: message } })),
 }));
 
 /** Per-backend progress, idle when the backend has never started a run. */

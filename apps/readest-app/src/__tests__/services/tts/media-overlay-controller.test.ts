@@ -38,6 +38,19 @@ const makeMockClient = (name: string, mediaClock: boolean): TTSClient => ({
   getSpeakingLang: vi.fn().mockReturnValue('en'),
 });
 
+const mediaProxy = vi.hoisted(() => ({
+  getMediaProxyBase: vi.fn(async (): Promise<string | null> => null),
+  getLocalMediaUrl: vi.fn(async (): Promise<string | null> => null),
+}));
+vi.mock('@/services/audiobook/mediaProxy', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/audiobook/mediaProxy')>();
+  return {
+    ...actual,
+    getMediaProxyBase: mediaProxy.getMediaProxyBase,
+    getLocalMediaUrl: mediaProxy.getLocalMediaUrl,
+  };
+});
+
 vi.mock('@/services/tts/WebSpeechClient', () => ({
   WebSpeechClient: vi.fn().mockImplementation(function (this: Record<string, unknown>) {
     Object.assign(this, makeMockClient('web-speech', false));
@@ -289,7 +302,7 @@ describe('narration selection', () => {
     expect((await controller.getVoices('en'))[0]!.voices[0]!.name).toBe('External Narrator');
   });
 
-  test('streams a paired audiobook from a direct asset URL on desktop Tauri', async () => {
+  const pairedDesktopSource = async () => {
     const view = makePairedView();
     const appService = {
       appPlatform: 'tauri',
@@ -300,16 +313,33 @@ describe('narration selection', () => {
     const controller = new TTSController(appService, view);
     controller.pairedAudiobook = PAIRED_AUDIOBOOK;
     const attachSource = vi.spyOn(controller.ttsMediaOverlayClient, 'attachSource');
-
     await controller.init();
+    return { appService, source: attachSource.mock.calls.at(-1)?.[0] };
+  };
 
-    const source = attachSource.mock.calls.at(-1)?.[0];
+  test('streams a paired audiobook through the media proxy on desktop Tauri (#6848)', async () => {
+    mediaProxy.getLocalMediaUrl.mockResolvedValueOnce('http://127.0.0.1:5/s/file/abc');
+    const { appService, source } = await pairedDesktopSource();
+
     await expect(source?.resolveUrl?.(PAIRED_AUDIOBOOK.files[0]!.path)).resolves.toBe(
-      'asset:///books/hash/audiobook/chapter.mp3',
+      'http://127.0.0.1:5/s/file/abc',
     );
     expect(appService.resolveFilePath).toHaveBeenCalledWith(
       PAIRED_AUDIOBOOK.files[0]!.path,
       'Books',
+    );
+    expect(mediaProxy.getLocalMediaUrl).toHaveBeenCalledWith(
+      '/books/hash/audiobook/chapter.mp3',
+      'audio/mpeg',
+    );
+    expect(appService.openFile).not.toHaveBeenCalled();
+  });
+
+  test('falls back to the asset URL when the media proxy cannot serve the paired file', async () => {
+    const { appService, source } = await pairedDesktopSource();
+
+    await expect(source?.resolveUrl?.(PAIRED_AUDIOBOOK.files[0]!.path)).resolves.toBe(
+      'asset:///books/hash/audiobook/chapter.mp3',
     );
     expect(appService.openFile).not.toHaveBeenCalled();
   });
@@ -349,6 +379,34 @@ describe('narration selection', () => {
     // Nothing local exists to open or resolve for a streamed pairing.
     expect(appService.openFile).not.toHaveBeenCalled();
     expect(appService.resolveFilePath).not.toHaveBeenCalled();
+    useABSServerStore.setState({ servers: [] });
+  });
+
+  // #6216: the WebView / ExoPlayer cannot trust a self-signed server that the
+  // API client accepted, so on native the tracks stream through the loopback
+  // media proxy, the live token still inside the wrapped URL.
+  test('streams an Audiobookshelf pairing through the media proxy when one is available', async () => {
+    useABSServerStore.setState({
+      servers: [{ id: 'srv1', name: 'Home', url: 'http://abs.local/', accessToken: 'tok-1' }],
+    });
+    mediaProxy.getMediaProxyBase.mockResolvedValue('http://127.0.0.1:41234/s3cret');
+    const controller = new TTSController(
+      { appPlatform: 'tauri', isMobileApp: false } as unknown as AppService,
+      makePairedView(),
+    );
+    controller.pairedAudiobook = ABS_PAIRED_AUDIOBOOK;
+    const attachSource = vi.spyOn(controller.ttsMediaOverlayClient, 'attachSource');
+
+    await controller.init();
+
+    const source = attachSource.mock.calls.at(-1)?.[0];
+    const proxied = (path: string) =>
+      `http://127.0.0.1:41234/s3cret/media?u=${encodeURIComponent(`http://abs.local${path}?token=tok-1`)}`;
+    await expect(source?.resolveTracks?.('abs://srv1/item1')).resolves.toMatchObject([
+      { url: proxied('/api/items/item1/file/1') },
+      { url: proxied('/api/items/item1/file/2') },
+    ]);
+    mediaProxy.getMediaProxyBase.mockResolvedValue(null);
     useABSServerStore.setState({ servers: [] });
   });
 
@@ -642,6 +700,40 @@ describe('narration mark source and timeline', () => {
 
     expect(seekWithin).toHaveBeenCalledWith(2);
     expect(stop).not.toHaveBeenCalled();
+  });
+
+  test('offers the next section to the client on every preload, loading it once', async () => {
+    // The client takes it only once this section's last audio file plays, so
+    // an offer made earlier in the section must be repeated (#7193).
+    const controller = new TTSController(null, makeView([true, true]));
+    await controller.init();
+    await controller.initViewTTS(0);
+    const client = controller.ttsMediaOverlayClient;
+    const capabilities = client.getCapabilities();
+    vi.spyOn(client, 'getCapabilities').mockReturnValue({ ...capabilities, preloadsAudio: true });
+    const preloadSection = vi.spyOn(client, 'preloadSection').mockResolvedValue();
+
+    await controller.preloadNextSSML();
+    await controller.preloadNextSSML();
+
+    expect(preloadSection).toHaveBeenCalledTimes(2);
+    expect(preloadSection.mock.calls[1]![0]).toBe(preloadSection.mock.calls[0]![0]);
+  });
+
+  test('offers the next narrated section, stepping over one without a recording', async () => {
+    const view = makeView([true, false, true]);
+    const controller = new TTSController(null, view);
+    await controller.init();
+    await controller.initViewTTS(0);
+    const client = controller.ttsMediaOverlayClient;
+    const capabilities = client.getCapabilities();
+    vi.spyOn(client, 'getCapabilities').mockReturnValue({ ...capabilities, preloadsAudio: true });
+    const preloadSection = vi.spyOn(client, 'preloadSection').mockResolvedValue();
+
+    await controller.preloadNextSSML();
+
+    expect(preloadSection).toHaveBeenCalledOnce();
+    expect(view.book.sections![2]!.createDocument).toHaveBeenCalled();
   });
 
   test('synthesis still uses foliate segmentation for the same book', async () => {
