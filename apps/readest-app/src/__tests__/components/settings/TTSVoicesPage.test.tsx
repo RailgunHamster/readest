@@ -95,6 +95,7 @@ describe('TTSVoicesPage', () => {
     localStorage.clear();
     state.user = { id: 'u' };
     state.range = null;
+    state.push.mockReset();
     state.play.mockReset().mockResolvedValue(undefined);
   });
 
@@ -116,13 +117,15 @@ describe('TTSVoicesPage', () => {
     expect(TTSUtils.getDefaultVoice('en')?.voiceId).toBe('en-GB-RyanNeural');
   });
 
-  it('a voice the plan lacks can be previewed but leads to the plans to be chosen', async () => {
-    renderPage();
+  it('keeps a disabled hosted voice unselected without routing to plans and allows a preview attempt', async () => {
+    const { onDefaultChange } = renderPage();
     fireEvent.click(await screen.findByText('Ethan'));
-    expect(state.push).toHaveBeenCalledWith(expect.stringMatching(/^\/user/));
+    expect(state.push).not.toHaveBeenCalled();
     expect(TTSUtils.getDefaultVoice('en')).toBeNull();
+    expect(onDefaultChange).not.toHaveBeenCalled();
     fireEvent.click(screen.getByLabelText('Preview Ethan'));
     await waitFor(() => expect(state.play).toHaveBeenCalled());
+    expect(state.push).not.toHaveBeenCalled();
   });
 
   it('from the library, a preview reads a sample in the voice’s own language', async () => {
@@ -155,13 +158,16 @@ describe('TTSVoicesPage', () => {
     });
   });
 
-  it('a signed-out reader is sent to sign in to preview Readest Voice, not other engines', async () => {
+  it('attempts Readest Voice and other engine previews without routing a signed-out reader to login', async () => {
     state.user = null;
     renderPage();
     fireEvent.click(await screen.findByLabelText('Preview Heart'));
-    expect(state.push).toHaveBeenCalledWith(expect.stringMatching(/^\/auth/));
-    expect(state.play).not.toHaveBeenCalled();
+    await waitFor(() => expect(state.play).toHaveBeenCalledTimes(1));
+    expect(state.play.mock.calls[0]![0]).toMatchObject({ engine: 'readest-tts' });
+    expect(state.push).not.toHaveBeenCalled();
     fireEvent.click(screen.getByLabelText('Preview Ryan'));
-    await waitFor(() => expect(state.play).toHaveBeenCalled());
+    await waitFor(() => expect(state.play).toHaveBeenCalledTimes(2));
+    expect(state.play.mock.calls[1]![0]).toMatchObject({ engine: 'edge-tts' });
+    expect(state.push).not.toHaveBeenCalled();
   });
 });
