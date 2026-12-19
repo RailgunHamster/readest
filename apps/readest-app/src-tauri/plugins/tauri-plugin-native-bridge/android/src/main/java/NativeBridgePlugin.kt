@@ -58,11 +58,13 @@ import androidx.browser.customtabs.CustomTabsIntent
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.Plugin
 import app.tauri.plugin.Invoke
+import app.tauri.PermissionState
 import org.json.JSONArray
 import java.io.*
 import kotlin.math.abs
@@ -143,6 +145,60 @@ class OpenExternalUrlArgs {
 @InvokeArg
 class ShowLookupPopoverArgs {
     var word: String? = null
+}
+
+@InvokeArg
+class AnkiReadDeckArgs {
+    var deckIds: Array<Long> = emptyArray()
+    var withCards: Boolean = false
+}
+
+@InvokeArg
+class AnkiOutgoingNoteArg {
+    var fields: Array<String> = emptyArray()
+    var tags: Array<String> = emptyArray()
+}
+
+@InvokeArg
+class AnkiAddNotesArgs {
+    var deckName: String = ""
+    var modelId: Long? = null
+    var notes: Array<AnkiOutgoingNoteArg> = emptyArray()
+}
+
+@InvokeArg
+class AnkiTagUpdateArg {
+    var id: Long = 0
+    var tags: Array<String> = emptyArray()
+}
+
+@InvokeArg
+class AnkiUpdateTagsArgs {
+    var notes: Array<AnkiTagUpdateArg> = emptyArray()
+}
+
+@InvokeArg
+class AnkiNoteFillArg {
+    var id: Long = 0
+    var word: String = ""
+    var language: String = ""
+}
+
+@InvokeArg
+class AnkiUpgradeNoteTypeArgs {
+    var notes: Array<AnkiNoteFillArg> = emptyArray()
+}
+
+@InvokeArg
+class AnkiEntryArg {
+    var id: Long = 0
+    var field: Int = -1
+    var entry: String = ""
+}
+
+@InvokeArg
+class AnkiSetEntriesArgs {
+    var notes: Array<AnkiEntryArg> = emptyArray()
 }
 
 @InvokeArg
@@ -257,6 +313,7 @@ interface KeyDownInterceptor {
 @TauriPlugin(
   permissions = [
     Permission(strings = [Manifest.permission.MANAGE_EXTERNAL_STORAGE], alias = "manageStorage"),
+    Permission(strings = [AnkiDroidLink.PERMISSION], alias = "anki"),
   ]
 )
 class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
@@ -388,7 +445,11 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
     override fun load(webView: WebView) {
         instance = this
         webViewRef = webView
-        webView.setOnTouchListener { _, event -> nativePaper?.touch(event); false }
+        webView.setOnTouchListener { _, event ->
+            nativePaper?.touch(event)
+            penController.onViewTouch(event)
+            false
+        }
         super.load(webView)
         inputManager = activity.getSystemService(Context.INPUT_SERVICE) as? InputManager
         gamepadConnected = hasConnectedGamepad()
@@ -2089,6 +2150,167 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
         invoke.resolve()
     }
 
+    // AnkiDroid link (#789): the Vocabulary window syncs with an AnkiDroid
+    // deck and imports other decks. Expected failures resolve with
+    // `error` ("permission", "not_ready") so the UI can explain them.
+
+    @Command
+    fun anki_status(invoke: Invoke) {
+        val installed = try {
+            activity.packageManager.getPackageInfo(AnkiDroidLink.PACKAGE, 0)
+            true
+        } catch (e: PackageManager.NameNotFoundException) {
+            false
+        }
+        invoke.resolve(JSObject().apply {
+            put("installed", installed)
+            put("granted", getPermissionState("anki") == PermissionState.GRANTED)
+        })
+    }
+
+    @Command
+    fun anki_request_permission(invoke: Invoke) {
+        if (getPermissionState("anki") == PermissionState.GRANTED) {
+            invoke.resolve(JSObject().apply { put("granted", true) })
+        } else {
+            requestPermissionForAlias("anki", invoke, "ankiPermissionCallback")
+        }
+    }
+
+    @PermissionCallback
+    private fun ankiPermissionCallback(invoke: Invoke) {
+        invoke.resolve(JSObject().apply {
+            put("granted", getPermissionState("anki") == PermissionState.GRANTED)
+        })
+    }
+
+    private fun ankiCall(invoke: Invoke, work: (android.content.ContentResolver) -> JSObject) {
+        pluginScope.launch {
+            try {
+                invoke.resolve(withContext(Dispatchers.IO) { work(activity.contentResolver) })
+            } catch (e: SecurityException) {
+                invoke.resolve(JSObject().apply { put("error", "permission") })
+            } catch (e: IllegalStateException) {
+                // AnkiDroid has not set up its collection yet (never opened).
+                invoke.resolve(JSObject().apply { put("error", "not_ready") })
+            } catch (e: Exception) {
+                Log.e("NativeBridgePlugin", "AnkiDroid call failed", e)
+                invoke.reject("AnkiDroid call failed: ${e.message}")
+            }
+        }
+    }
+
+    @Command
+    fun anki_list_decks(invoke: Invoke) = ankiCall(invoke) { cr ->
+        val decks = JSArray()
+        AnkiDroidLink.listDecks(cr).forEach { d ->
+            decks.put(JSObject().apply {
+                put("id", d.id)
+                put("name", d.name)
+            })
+        }
+        JSObject().apply { put("decks", decks) }
+    }
+
+    /** Every note type in the collection with its field names, for card profiles (#7849). */
+    @Command
+    fun anki_list_note_types(invoke: Invoke) = ankiCall(invoke) { cr ->
+        val types = JSArray()
+        AnkiDroidLink.listNoteTypes(cr).forEach { t ->
+            types.put(JSObject().apply {
+                put("id", t.id)
+                put("name", t.name)
+                put("fields", JSArray(t.fields))
+            })
+        }
+        JSObject().apply { put("noteTypes", types) }
+    }
+
+    @Command
+    fun anki_read_deck(invoke: Invoke) {
+        val args = invoke.parseArgs(AnkiReadDeckArgs::class.java)
+        ankiCall(invoke) { cr ->
+            val notes = JSArray()
+            AnkiDroidLink.readNotes(cr, args.deckIds.toList()).forEach { n ->
+                notes.put(JSObject().apply {
+                    put("id", n.id)
+                    put("mid", n.mid)
+                    put("fields", JSArray(n.fields))
+                    put("tags", n.tags)
+                })
+            }
+            val res = JSObject().apply { put("notes", notes) }
+            if (args.withCards) {
+                // The cards URI arrived in AnkiDroid 2.24; older versions reject it.
+                val cards = try {
+                    AnkiDroidLink.readCards(cr, args.deckIds.toList())
+                } catch (e: IllegalArgumentException) {
+                    null
+                }
+                if (cards != null) {
+                    val list = JSArray()
+                    cards.forEach { c ->
+                        list.put(JSObject().apply {
+                            put("noteId", c.noteId)
+                            put("cardType", c.type)
+                            put("interval", c.interval)
+                        })
+                    }
+                    res.put("cards", list)
+                }
+            }
+            res
+        }
+    }
+
+    @Command
+    fun anki_add_notes(invoke: Invoke) {
+        val args = invoke.parseArgs(AnkiAddNotesArgs::class.java)
+        ankiCall(invoke) { cr ->
+            val notes = args.notes.map { it.fields.toList() to it.tags.toList() }
+            JSObject().apply { put("added", AnkiDroidLink.addNotes(cr, args.deckName, args.modelId, notes)) }
+        }
+    }
+
+    @Command
+    fun anki_update_tags(invoke: Invoke) {
+        val args = invoke.parseArgs(AnkiUpdateTagsArgs::class.java)
+        ankiCall(invoke) { cr ->
+            val notes = args.notes.map { it.id to it.tags.toList() }
+            JSObject().apply { put("updated", AnkiDroidLink.updateTags(cr, notes)) }
+        }
+    }
+
+    /** Whether the Readest note type is behind its current fields or template, plus its id and fields. */
+    @Command
+    fun anki_note_type(invoke: Invoke) = ankiCall(invoke) { cr ->
+        JSObject().apply {
+            put("outdated", AnkiDroidLink.noteTypeOutdated(cr))
+            AnkiDroidLink.findNoteType(cr)?.let { (mid, names) ->
+                put("id", mid)
+                put("fields", JSArray(names))
+            }
+        }
+    }
+
+    @Command
+    fun anki_set_entries(invoke: Invoke) {
+        val args = invoke.parseArgs(AnkiSetEntriesArgs::class.java)
+        ankiCall(invoke) { cr ->
+            val entries = args.notes.map { Triple(it.id, it.field, it.entry) }
+            JSObject().apply { put("updated", AnkiDroidLink.setEntries(cr, entries)) }
+        }
+    }
+
+    @Command
+    fun anki_upgrade_note_type(invoke: Invoke) {
+        val args = invoke.parseArgs(AnkiUpgradeNoteTypeArgs::class.java)
+        ankiCall(invoke) { cr ->
+            val fills = args.notes.map { Triple(it.id, it.word, it.language) }
+            JSObject().apply { put("updated", AnkiDroidLink.upgradeNoteType(cr, fills)) }
+        }
+    }
+
     /**
      * Open a full-screen `WebView` at the supplied URL, capture
      * `document.documentElement.outerHTML` once the page settles, and
@@ -2495,6 +2717,17 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
         var height: Double = 0.0
         var strokeWidth: Double = 1.0
         var strokeColor: String = "#000000"
+        var marker: Boolean = false
+        var erasing: Boolean = false
+        var excludes: List<PenRectArgs> = emptyList()
+    }
+
+    @InvokeArg
+    class PenRectArgs {
+        var left: Double = 0.0
+        var top: Double = 0.0
+        var width: Double = 0.0
+        var height: Double = 0.0
     }
 
     /** Region and stroke width arrive in CSS px; the pen SDK works in view px. */
@@ -2517,8 +2750,20 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
                     (args.width * density).toFloat(),
                     (args.height * density).toFloat(),
                 ),
-                (args.strokeWidth * density).toFloat(),
-                color,
+                PenStyle(
+                    widthPx = (args.strokeWidth * density).toFloat(),
+                    color = color,
+                    marker = args.marker,
+                    erasing = args.erasing,
+                    excludes = args.excludes.map {
+                        PenRegion(
+                            (it.left * density).toFloat(),
+                            (it.top * density).toFloat(),
+                            (it.width * density).toFloat(),
+                            (it.height * density).toFloat(),
+                        )
+                    },
+                ),
             ) { points, kind -> emitPenBatch(points, kind, density) }
             invoke.resolve()
         }

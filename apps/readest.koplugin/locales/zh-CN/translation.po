@@ -41,11 +41,14 @@ msgstr "已下载 %2 本中的 %1 本（跳过 %3 本）。"
 msgid "Downloaded %1 of %2."
 msgstr "已下载 %2 本中的 %1 本。"
 
-msgid "Set Home folder in File Manager first to enable downloads."
-msgstr "请先在文件管理器中设置主文件夹以启用下载。"
-
 msgid "No books to download."
 msgstr "没有可下载的书籍。"
+
+msgid "Pick a folder for downloaded books"
+msgstr "选择下载书籍的文件夹"
+
+msgid "Set Home folder in File Manager first to enable downloads."
+msgstr "请先在文件管理器中设置主文件夹以启用下载。"
 
 msgid "Library view"
 msgstr "书库视图"
@@ -95,6 +98,15 @@ msgstr "降序"
 msgid "Ascending"
 msgstr "升序"
 
+msgid "Download to"
+msgstr "下载到"
+
+msgid "Download folder"
+msgstr "下载文件夹"
+
+msgid "Ask each time"
+msgstr "每次询问"
+
 msgid "Actions"
 msgstr "操作"
 
@@ -112,9 +124,6 @@ msgstr "重新扫描书库"
 
 msgid "Download folder…"
 msgstr "下载文件夹…"
-
-msgid "Pick a folder for downloaded books"
-msgstr "选择下载书籍的文件夹"
 
 msgid "Sign in to Readest to open the Library"
 msgstr "登录 Readest 以打开书库"
@@ -184,6 +193,12 @@ msgstr "从云端和设备移除这本书？"
 
 msgid "Remove"
 msgstr "移除"
+
+msgid "Remove from Library, Keep File"
+msgstr "从书库移除,保留文件"
+
+msgid "Remove this book from your library and the cloud? The file stays on this device."
+msgstr "要从书库和云端移除这本书吗?文件会保留在此设备上。"
 
 msgid "Remove from Cloud Only"
 msgstr "仅从云端移除"
@@ -349,6 +364,9 @@ msgstr "书籍指纹"
 
 msgid "Identifiers"
 msgstr "标识符"
+
+msgid "File Name"
+msgstr "文件名"
 
 msgid "Last Synced"
 msgstr "上次同步"

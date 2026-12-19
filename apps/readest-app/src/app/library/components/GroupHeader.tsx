@@ -1,6 +1,8 @@
 import React from 'react';
 import { useRouter } from 'next/navigation';
 import { MdArrowBack } from 'react-icons/md';
+import { useEnv } from '@/context/EnvContext';
+import { useKeyDownActions } from '@/hooks/useKeyDownActions';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { navigateToLibrary } from '@/utils/nav';
@@ -11,15 +13,18 @@ interface GroupHeaderProps {
   groupName: string;
   /** True when `groupName` is an i18n key (status groups) rather than user text. */
   localized?: boolean;
+  /** The Calibre column's own name when grouping by one; user text, never translated. */
+  columnName?: string;
 }
 
 /**
  * Header component displayed when viewing books inside a virtual group.
  * Shows the group type, group name, and a back button to return to the main bookshelf.
  */
-const GroupHeader: React.FC<GroupHeaderProps> = ({ groupBy, groupName, localized }) => {
+const GroupHeader: React.FC<GroupHeaderProps> = ({ groupBy, groupName, localized, columnName }) => {
   const _ = useTranslation();
   const router = useRouter();
+  const { appService } = useEnv();
   const iconSize = useResponsiveSize(20);
 
   const handleBack = () => {
@@ -38,8 +43,13 @@ const GroupHeader: React.FC<GroupHeaderProps> = ({ groupBy, groupName, localized
     navigateToLibrary(router, params.toString());
   };
 
+  // Android system Back leaves the group like the arrow does (#7773). The
+  // page's breadcrumb Back handler only covers folder groups.
+  useKeyDownActions({ onCancel: handleBack, enabled: !!appService?.isAndroidApp });
+
   // Get localized label for the group type
   const getGroupTypeLabel = (): string => {
+    if (columnName) return columnName;
     switch (groupBy) {
       case LibraryGroupByType.Series:
         return _('Series');
@@ -63,7 +73,7 @@ const GroupHeader: React.FC<GroupHeaderProps> = ({ groupBy, groupName, localized
         className='btn btn-ghost btn-sm h-8 min-h-8 px-2'
         aria-label={_('Back to library')}
       >
-        <MdArrowBack size={iconSize} />
+        <MdArrowBack size={iconSize} className='rtl:-scale-x-100' />
       </button>
       <div className='flex items-center gap-2 overflow-hidden'>
         <span className='text-neutral-content text-sm'>{getGroupTypeLabel()}:</span>

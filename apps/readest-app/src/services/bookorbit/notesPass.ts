@@ -30,6 +30,14 @@ export interface NotesPassBook {
   readingStatusUpdatedAt?: number;
 }
 
+/** Notes that went each way in one pass. */
+export interface NotesPassCounts {
+  pushed: number;
+  pulled: number;
+  /** The server doesn't have this book. */
+  unmatched?: boolean;
+}
+
 export interface NotesPassDeps {
   client: Pick<
     BookOrbitClient,
@@ -45,8 +53,12 @@ export interface NotesPassDeps {
   book: NotesPassBook;
   /** Current booknotes of the book, tombstones included. */
   getNotes: () => BookNote[];
-  /** Merge pulled/edited notes by id and tombstone the listed note ids. */
-  mergeNotes: (upserts: BookNote[], deleteNoteIds: string[]) => void;
+  /**
+   * Merge pulled/edited notes by id, tombstone the listed note ids, and save
+   * them. The pass acks only after it resolves: BookOrbit deletes an acked note
+   * that a later key list leaves out.
+   */
+  mergeNotes: (upserts: BookNote[], deleteNoteIds: string[]) => Promise<void>;
   resolvePosition: PositionResolver;
   /** Fill xpointer0/1 from cfi for the given notes (returns the enriched notes). */
   populateXPointers: (notes: BookNote[]) => Promise<BookNote[]>;
@@ -87,7 +99,7 @@ interface ExchangePhase<TChange> {
 }
 
 /** Annotation exchange (+ack), then bookmark exchange when the server supports it. */
-const exchangeNotes = async (deps: NotesPassDeps): Promise<void> => {
+const exchangeNotes = async (deps: NotesPassDeps, counts: NotesPassCounts): Promise<void> => {
   const { client, store } = deps;
   const hash = deps.book.hash;
 
@@ -95,14 +107,41 @@ const exchangeNotes = async (deps: NotesPassDeps): Promise<void> => {
   // KOReader position; fill the cache before building keys. The enriched
   // notes are overlaid locally so this pass doesn't depend on the merge
   // having landed in the store yet.
-  let notes = deps.getNotes();
-  const needsPointers = notes.filter((note) => !note.deletedAt && note.cfi && !note.xpointer0);
+  // A drawing or a form answer never gets one: the KOReader plugin would
+  // import it as a highlight (see useNotesSync).
+  const needsPointers = deps
+    .getNotes()
+    .filter(
+      (note) =>
+        note.type !== 'ink' &&
+        note.type !== 'form' &&
+        !note.deletedAt &&
+        note.cfi &&
+        !note.xpointer0,
+    );
+  const gainedById = new Map<string, BookNote>();
   if (needsPointers.length > 0) {
     const enriched = await deps.populateXPointers(needsPointers);
-    deps.mergeNotes(enriched, []);
-    const enrichedById = new Map(enriched.map((note) => [note.id, note]));
-    notes = notes.map((note) => enrichedById.get(note.id) ?? note);
+    // The pointers go on the note as it is now, so an edit or delete made
+    // while they were filled is kept.
+    const stored = new Map(deps.getNotes().map((note) => [note.id, note]));
+    const gained = enriched.flatMap((note) => {
+      const latest = stored.get(note.id);
+      if (!note.xpointer0 || !latest || latest.deletedAt || latest.cfi !== note.cfi) return [];
+      const { xpointer0, xpointer1 } = note;
+      return [
+        { ...latest, xpointer0, xpointer1, updatedAt: Math.max(latest.updatedAt, note.updatedAt) },
+      ];
+    });
+    if (gained.length > 0) await deps.mergeNotes(gained, []);
+    for (const note of gained) gainedById.set(note.id, note);
   }
+  // Each phase reads the notes right before runPhase stamps its start, with no
+  // await between. A change made while the pass is out then either goes in
+  // this phase or is newer than the watermark and goes in the next pass; read
+  // any earlier, it would be older than the watermark and never sent (#8871).
+  const currentNotes = () =>
+    deps.getNotes().map((note) => (note.xpointer0 ? note : (gainedById.get(note.id) ?? note)));
 
   const identities = await store.getIdentities(hash);
   const identityOf = (note: BookNote): string =>
@@ -127,6 +166,7 @@ const exchangeNotes = async (deps: NotesPassDeps): Promise<void> => {
         unmatched = true;
         break;
       }
+      counts.pushed += chunks[i]!.length;
       more = outcome.more;
     }
     while (!unmatched && more) {
@@ -136,6 +176,7 @@ const exchangeNotes = async (deps: NotesPassDeps): Promise<void> => {
     }
     if (unmatched) {
       deps.onUnmatched();
+      counts.unmatched = true;
       return;
     }
     await store.setWatermark(hash, phase.kind, passStart);
@@ -144,12 +185,13 @@ const exchangeNotes = async (deps: NotesPassDeps): Promise<void> => {
 
   // Annotations.
   {
+    const watermark = await store.getWatermark(hash, 'annotations');
     const { request, keyToNote } = buildAnnotationExchangeBook(
       hash,
-      notes,
+      currentNotes(),
       identityOf,
       deps.chapterForNote,
-      await store.getWatermark(hash, 'annotations'),
+      watermark,
       Number.MAX_SAFE_INTEGER,
     );
     await runPhase<KoAnnotation>({
@@ -170,7 +212,8 @@ const exchangeNotes = async (deps: NotesPassDeps): Promise<void> => {
           deps.now(),
         );
         if (plan.upserts.length > 0 || plan.deleteNoteIds.length > 0) {
-          deps.mergeNotes(plan.upserts, plan.deleteNoteIds);
+          await deps.mergeNotes(plan.upserts, plan.deleteNoteIds);
+          counts.pulled += plan.upserts.length + plan.deleteNoteIds.length;
         }
         if (plan.ack.applied.length > 0 || plan.ack.deleted.length > 0) {
           await client.ackAnnotations([plan.ack]);
@@ -196,12 +239,13 @@ const exchangeNotes = async (deps: NotesPassDeps): Promise<void> => {
     .then((version) => version.capabilities)
     .catch((): string[] => []);
   if (capabilities.includes('bookmarkSync')) {
+    const watermark = await store.getWatermark(hash, 'bookmarks');
     const { request, keyToNote } = buildBookmarkExchangeBook(
       hash,
-      notes,
+      currentNotes(),
       identityOf,
       deps.chapterForNote,
-      await store.getWatermark(hash, 'bookmarks'),
+      watermark,
       Number.MAX_SAFE_INTEGER,
     );
     await runPhase<KoBookmark>({
@@ -222,7 +266,8 @@ const exchangeNotes = async (deps: NotesPassDeps): Promise<void> => {
           deps.now(),
         );
         if (plan.upserts.length > 0 || plan.deleteNoteIds.length > 0) {
-          deps.mergeNotes(plan.upserts, plan.deleteNoteIds);
+          await deps.mergeNotes(plan.upserts, plan.deleteNoteIds);
+          counts.pulled += plan.upserts.length + plan.deleteNoteIds.length;
         }
         if (plan.ack.applied.length > 0 || plan.ack.deleted.length > 0) {
           await client.ackBookmarks([plan.ack]);
@@ -262,7 +307,10 @@ export const isBookOrbitPassEnabled = (bookorbit: BookOrbitSettings): boolean =>
  * stats are silently rejected. Watermarks only advance after a phase
  * completes, so a failed pass repeats its changes next time.
  */
-export const runBookOrbitNotesPass = async (deps: NotesPassDeps): Promise<void> => {
+export const runBookOrbitNotesPass = async (
+  deps: NotesPassDeps,
+  counts: NotesPassCounts = { pushed: 0, pulled: 0 },
+): Promise<NotesPassCounts> => {
   const { client, book } = deps;
   const hash = book.hash;
 
@@ -280,10 +328,11 @@ export const runBookOrbitNotesPass = async (deps: NotesPassDeps): Promise<void> 
   ]);
   if (!matchResult.matches.some((match) => match.hash === hash)) {
     deps.onUnmatched();
-    return;
+    counts.unmatched = true;
+    return counts;
   }
 
-  if (deps.syncNotes) await exchangeNotes(deps);
+  if (deps.syncNotes) await exchangeNotes(deps, counts);
 
   if (deps.syncBookStates) {
     const status = readingStatusToBookOrbit(book.readingStatus);
@@ -301,4 +350,5 @@ export const runBookOrbitNotesPass = async (deps: NotesPassDeps): Promise<void> 
       }
     }
   }
+  return counts;
 };

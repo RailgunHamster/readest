@@ -39,15 +39,21 @@ vi.mock('@/store/readerStore', () => ({
     bookKeys: ['book-1'],
     hoveredBookKey,
     getView: () => null,
-    getViewSettings: () => ({ enableAnnotationQuickActions: false, marginTopPx: 44 }),
+    getViewSettings: () => ({
+      enableAnnotationQuickActions: false,
+      showInstantDrawButton: true,
+      marginTopPx: 44,
+    }),
     setHoveredBookKey: vi.fn(),
   }),
 }));
-vi.mock('@/store/bookDataStore', () => {
+vi.mock('@/store/bookDataStore', async () => {
+  const { bookDataStoreHooks } = await import('@/__tests__/helpers/book-data-store-mock');
   const state = { getBookData: () => null, getConfig: () => null };
   return {
-    useBookDataStore: (selector?: (store: typeof state) => unknown) =>
+    ...bookDataStoreHooks((selector?: (store: typeof state) => unknown) =>
       selector ? selector(state) : state,
+    ),
   };
 });
 vi.mock('@/store/trafficLightStore', () => ({
@@ -108,7 +114,6 @@ const renderHeader = () =>
         />
         <SectionInfo
           bookKey='book-1'
-          section='Chapter One'
           showDoubleBorder={false}
           isScrolled={false}
           isVertical={false}

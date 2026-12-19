@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import type { TTSMessageEvent } from '@/services/tts/TTSClient';
@@ -313,6 +314,10 @@ describe('EdgeTTSClient Web Audio playback', () => {
 
     // Same index is not re-dispatched.
     const calls = controller.dispatchSpeakWord.mock.calls.length;
+    runRaf();
+    expect(controller.dispatchSpeakWord.mock.calls.length).toBe(calls);
+    // Nor is the word before, when the clock dips.
+    ctx().currentTime -= 0.2;
     runRaf();
     expect(controller.dispatchSpeakWord.mock.calls.length).toBe(calls);
 

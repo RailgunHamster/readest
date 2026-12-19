@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
 
 const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
@@ -81,6 +82,23 @@ describe('BufferedTTSClient over custom TTS services', () => {
     for (const lang of ['en', 'ja', 'es']) {
       expect(await client.getVoiceIdFromLang(lang)).toBe('a:onyx');
     }
+  });
+
+  it('sends the text as the book shows it, not escaped for SSML', async () => {
+    const provider = new OpenAICompatibleSpeechProvider(
+      () => [service('a')],
+      async () => true,
+    );
+    const client = new BufferedTTSClient(provider);
+    await client.init();
+    fetchMock.mockClear();
+    fetchMock.mockImplementationOnce(async () => new Response(new ArrayBuffer(8)));
+    const ssml =
+      '<speak xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en">' +
+      '<mark name="0"/>Tom &amp; Jerry ran back to the &lt;old&gt; camp.</speak>';
+    for await (const _ of client.speak(ssml, new AbortController().signal, true));
+    const [, init] = fetchMock.mock.calls[0]!;
+    expect(JSON.parse(init.body).input).toBe('Tom & Jerry ran back to the <old> camp.');
   });
 
   it('is unavailable without premium', async () => {

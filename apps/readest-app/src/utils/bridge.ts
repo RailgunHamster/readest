@@ -190,6 +190,10 @@ export async function setMulticastLock(acquire: boolean): Promise<void> {
 //    toolbar. Chromium shows it through paths that never fire a cancelable
 //    `contextmenu` event, so DOM-level preventDefault can't stop it;
 //    MainActivity refuses floating action modes while this flag is set.
+//    Several surfaces can hold it at once: set it through
+//    holdSystemSelectionMenuOff (#8885), never directly.
+//    On iOS (#8045) it gates the edit menu (Copy / Look Up / Share), which
+//    starts off; useSystemSelectionMenu lets it through for selected app text.
 export async function setSelectionSuppressed(
   request: SetSelectionSuppressedRequest,
 ): Promise<void> {
@@ -518,6 +522,13 @@ export async function isSyncKeychainAvailable(): Promise<SyncKeychainAvailableRe
 export interface SetSecureItemRequest {
   key: string;
   value: string;
+  /**
+   * iOS-only: store with ThisDeviceOnly accessibility so the item does not
+   * migrate with the app container to another device (#7558). Ignored on
+   * other platforms; existing callers omit it and keep the default
+   * migratable storage.
+   */
+  deviceBound?: boolean;
 }
 
 export interface GetSecureItemRequest {
@@ -780,6 +791,11 @@ export interface StartRawDrawingRequest {
   height: number;
   strokeWidth: number;
   strokeColor: string;
+  marker: boolean;
+  /** The pen erases: it reports its path but paints nothing. */
+  erasing: boolean;
+  /** Areas over the region that the pen taps instead of drawing on. */
+  excludes: { left: number; top: number; width: number; height: number }[];
 }
 
 export async function startRawDrawing(request: StartRawDrawingRequest): Promise<void> {
@@ -795,4 +811,43 @@ export type PenEventKind = 'DRAW_MOVE' | 'DRAW_END' | 'ERASE_MOVE' | 'ERASE_END'
 export interface PenStrokeBatch {
   kind: PenEventKind;
   points: { x: number; y: number; pressure: number }[];
+}
+
+export interface OnDeviceLLMStatusResponse {
+  available: boolean;
+  /** deviceNotEligible, appleIntelligenceNotEnabled, modelNotReady or unsupportedOS. */
+  reason?: string;
+  /** Tokens per session, shared by instructions, prompt and reply. */
+  contextSize?: number;
+  /** Base language codes the model supports, e.g. `en`, `zh`. */
+  languages?: string[];
+}
+
+/** A reply shape the on-device model generates in, declared in OnDeviceLLM.swift. */
+export type OnDeviceLLMFormat = 'xray';
+
+export interface OnDeviceLLMGenerateRequest {
+  requestId: string;
+  instructions: string;
+  prompt: string;
+  temperature?: number;
+  maxTokens?: number;
+  /** Generate the reply in this shape (guided generation). */
+  format?: OnDeviceLLMFormat;
+}
+
+export async function getOnDeviceLLMStatus(): Promise<OnDeviceLLMStatusResponse> {
+  return invoke<OnDeviceLLMStatusResponse>('plugin:native-bridge|on_device_llm_status');
+}
+
+export async function onDeviceLLMGenerate(
+  request: OnDeviceLLMGenerateRequest,
+): Promise<{ text: string }> {
+  return invoke<{ text: string }>('plugin:native-bridge|on_device_llm_generate', {
+    payload: request,
+  });
+}
+
+export async function cancelOnDeviceLLM(requestId: string): Promise<void> {
+  await invoke('plugin:native-bridge|on_device_llm_cancel', { payload: { requestId } });
 }

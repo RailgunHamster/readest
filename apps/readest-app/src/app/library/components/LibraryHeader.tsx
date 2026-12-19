@@ -1,5 +1,6 @@
 import clsx from 'clsx';
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { useMediaQuery } from 'react-responsive';
 import { FaChevronDown, FaSearch } from 'react-icons/fa';
 import { MdClose, MdHistory, MdManageSearch } from 'react-icons/md';
 import { PiPlus } from 'react-icons/pi';
@@ -17,6 +18,7 @@ import { useTrafficLight } from '@/hooks/useTrafficLight';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import useShortcuts from '@/hooks/useShortcuts';
 import WindowButtons from '@/components/WindowButtons';
+import { getDirFromUILanguage } from '@/utils/rtl';
 import Dropdown from '@/components/Dropdown';
 import BoxedList from '@/components/settings/primitives/BoxedList';
 import SettingLabel from '@/components/settings/primitives/SettingLabel';
@@ -79,12 +81,14 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
   const _ = useTranslation();
   const { appService } = useEnv();
   const { systemUIVisible, statusBarHeight } = useThemeStore();
-  const { currentBookshelf } = useLibraryStore();
+  const currentBookshelf = useLibraryStore((s) => s.currentBookshelf);
 
   const headerRef = useRef<HTMLDivElement>(null);
   const { isTrafficLightVisible } = useTrafficLight(headerRef);
   const iconSize18 = useResponsiveSize(18);
   const { safeAreaInsets: insets, isIPhoneDuo } = useThemeStore();
+  const isRtl = getDirFromUILanguage() === 'rtl';
+  const isPhone = useMediaQuery({ maxWidth: 480 });
 
   useShortcuts({
     onToggleSelectMode,
@@ -138,29 +142,31 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
 
   if (!insets) return null;
 
-  const isMobile = appService?.isMobile || window.innerWidth <= 640;
-
   return (
     <div
       ref={headerRef}
       className={clsx(
-        'titlebar z-10 flex h-[52px] w-full items-center py-2 pr-4 sm:h-[44px]',
-        windowButtonVisible ? 'sm:pr-4' : 'sm:pr-6',
-        isTrafficLightVisible ? 'pl-16' : 'pl-0 sm:pl-2',
+        'titlebar z-10 flex h-[52px] w-full items-center py-2 ps-0 pe-4 sm:h-[44px] sm:ps-2',
+        windowButtonVisible ? 'sm:pe-4' : 'sm:pe-6',
+        // The macOS traffic lights stay on the physical left in an RTL UI too.
+        isTrafficLightVisible && 'pl-16!',
       )}
       style={{
         marginTop: appService?.hasSafeAreaInset
           ? `max(${insets.top}px, ${systemUIVisible ? statusBarHeight : 0}px)`
           : '0px',
         // Keep the trailing buttons clear of iPhone Duo's side status strip /
-        // camera cutout (#6307); bases match pl-0 / pr-4. Only with a side
-        // inset, so responsive sm:pl-2 / sm:pr-6 keep applying otherwise.
+        // camera cutout (#6307); bases match ps-0 / pe-4, and the trailing
+        // side is the left one in an RTL UI. Only with a side inset, so
+        // responsive sm:ps-2 / sm:pe-6 keep applying otherwise.
         ...(isIPhoneDuo && (insets.left || insets.right)
-          ? { paddingLeft: `${insets.left}px`, paddingRight: `${insets.right + 16}px` }
+          ? isRtl
+            ? { paddingLeft: `${insets.left + 16}px`, paddingRight: `${insets.right}px` }
+            : { paddingLeft: `${insets.left}px`, paddingRight: `${insets.right + 16}px` }
           : {}),
       }}
     >
-      <div className='flex w-full items-center justify-between space-x-6 sm:space-x-12'>
+      <div className='flex w-full items-center justify-between space-x-6 max-[361px]:space-x-2 sm:space-x-12'>
         <div
           ref={searchRef}
           className='exclude-title-bar-mousedown relative flex w-full items-center ps-4'
@@ -226,18 +232,27 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
                 }
               }}
               placeholder={
-                searchTarget === 'text'
-                  ? _('Search contents in {{count}} Book(s)...', { count: currentBooksCount })
-                  : currentBooksCount > 1
-                    ? _('Search in {{count}} Book(s)...', {
-                        count: currentBooksCount,
-                      })
-                    : _('Search Books...')
+                isPhone
+                  ? _('Search...')
+                  : searchTarget === 'text'
+                    ? _('Search contents in {{count}} Book(s)...', { count: currentBooksCount })
+                    : currentBooksCount > 1
+                      ? _('Search in {{count}} Book(s)...', {
+                          count: currentBooksCount,
+                        })
+                      : _('Search Books...')
               }
               onChange={handleSearchChange}
               spellCheck='false'
               className={clsx(
-                'window-drag-input search-input input h-9 w-full rounded-full pe-[30%] ps-10 sm:h-7',
+                'window-drag-input search-input input h-9 w-full rounded-full ps-10 sm:h-7',
+                searchTarget === 'text'
+                  ? 'pe-20'
+                  : searchQuery
+                    ? 'pe-40 max-[361px]:pe-28'
+                    : isPhone
+                      ? 'pe-30'
+                      : 'pe-32',
                 'bg-base-300/45 border-0',
                 'font-sans text-sm font-light',
                 'placeholder:text-base-content/50 truncate',
@@ -274,7 +289,7 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
           <div
             className={clsx(
               'text-base-content/50 absolute flex items-center gap-1',
-              searchTarget === 'text' ? 'end-14' : 'end-4',
+              searchTarget === 'text' ? 'end-14' : 'end-7',
             )}
           >
             {searchQuery && (
@@ -289,9 +304,15 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
             )}
             {searchTarget !== 'text' && (
               <>
-                <span className='bg-base-content/50 mx-2 h-4 w-[0.5px]'></span>
+                <span
+                  className={clsx(
+                    'bg-base-content/50 mx-2 h-4 w-[0.5px]',
+                    searchQuery && 'max-[361px]:hidden',
+                  )}
+                ></span>
                 <Dropdown
                   label={_('Import Books')}
+                  containerClassName={searchQuery ? 'max-[361px]:hidden' : undefined}
                   className={clsx(
                     'exclude-title-bar-mousedown dropdown-bottom dropdown-center cursor-pointer',
                   )}
@@ -308,20 +329,21 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
                     onOpenFeeds={onOpenFeeds}
                   />
                 </Dropdown>
-                {isMobile ? null : (
-                  <button
-                    onClick={onToggleSelectMode}
-                    aria-label={_('Select Books')}
-                    title={_('Select Books')}
-                    className='h-6'
-                  >
-                    {isSelectMode ? (
-                      <PiSelectionAllFill role='button' className='text-base-content/60 h-6 w-6' />
-                    ) : (
-                      <PiSelectionAll role='button' className='text-base-content/60 h-6 w-6' />
-                    )}
-                  </button>
-                )}
+                <button
+                  onClick={onToggleSelectMode}
+                  aria-label={_('Select Books')}
+                  title={_('Select Books')}
+                  className={clsx(
+                    'touch-target focus-visible:ring-base-content/15 flex h-8 min-h-8 w-8 items-center justify-center rounded-full focus-visible:outline-hidden focus-visible:ring-2',
+                    isPhone ? 'ms-1' : 'ms-3',
+                  )}
+                >
+                  {isSelectMode ? (
+                    <PiSelectionAllFill role='none' className='text-base-content/60 h-6 w-6' />
+                  ) : (
+                    <PiSelectionAll role='none' className='text-base-content/60 h-6 w-6' />
+                  )}
+                </button>
               </>
             )}
           </div>
@@ -332,6 +354,9 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
               role='region'
               aria-label={_('Search history')}
               className='settings-content absolute start-4 end-0 top-full z-20 mt-2'
+              // Keep focus in the field: WebKit doesn't focus a pressed button,
+              // so the field's blur would close the history before the click (#8494).
+              onMouseDown={(event) => event.preventDefault()}
             >
               <BoxedList cardClassName='rounded-lg' innerClassName='ps-0!'>
                 <div className='flex min-h-11 items-center justify-between gap-2 px-3'>
@@ -384,6 +409,12 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
                     </li>
                   ))}
                 </ul>
+                {searchTarget === 'books' && (
+                  <p className='text-base-content/65 px-3 py-2 text-[0.85em]'>
+                    {_('Search by field:')}{' '}
+                    <code dir='ltr'>author:tolkien or tag:"science fiction"</code>
+                  </p>
+                )}
               </BoxedList>
             </div>
           )}

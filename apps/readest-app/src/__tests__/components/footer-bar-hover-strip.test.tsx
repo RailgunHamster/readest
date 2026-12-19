@@ -1,7 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+// @vitest-environment happy-dom
+import { bookDataStoreHooks } from '@/__tests__/helpers/book-data-store-mock';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import FooterBar from '@/app/reader/components/footerbar/FooterBar';
+import { createHoverView } from '@/__tests__/helpers/hover-view';
 
 vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => (key: string) => key,
@@ -10,20 +13,25 @@ vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({ appService: { isMobile: false } }),
 }));
 const setHoveredBookKey = vi.hoisted(() => vi.fn());
+let view: ReturnType<typeof createHoverView> | null = null;
 vi.mock('@/store/readerStore', () => ({
   useReaderStore: () => ({
     hoveredBookKey: 'book-1',
     setHoveredBookKey,
     bottomBarTab: '',
     setBottomBarTab: vi.fn(),
-    getView: () => null,
+    getView: () => view,
     getViewState: () => null,
     getProgress: () => null,
     getViewSettings: () => null,
   }),
 }));
 vi.mock('@/store/bookDataStore', () => ({
-  useBookDataStore: () => ({ getConfig: () => null, setConfig: vi.fn(), getBookData: () => null }),
+  ...bookDataStoreHooks(() => ({
+    getConfig: () => null,
+    setConfig: vi.fn(),
+    getBookData: () => null,
+  })),
 }));
 vi.mock('@/store/sidebarStore', () => ({
   useSidebarStore: () => ({
@@ -64,6 +72,7 @@ describe('FooterBar hover strip (#6999)', () => {
   afterEach(() => {
     cleanup();
     setHoveredBookKey.mockReset();
+    view = null;
   });
 
   const renderWithFooterAt = () => {
@@ -89,5 +98,17 @@ describe('FooterBar hover strip (#6999)', () => {
     const strip = renderWithFooterAt();
     fireEvent.mouseLeave(strip, { clientX: 700, clientY: 870 });
     expect(setHoveredBookKey).not.toHaveBeenCalledWith('');
+  });
+
+  // The strip lets the pointer through to a highlight under it, and takes it
+  // back once the pointer has left the highlight (#8596).
+  it('takes the pointer again after it leaves a highlight', () => {
+    view = createHoverView(true);
+    const strip = renderWithFooterAt();
+    expect(strip.className).toContain('pointer-events-none');
+    act(() => view!.hover(false));
+    expect(strip.className).not.toContain('pointer-events-none');
+    act(() => view!.hover(true));
+    expect(strip.className).toContain('pointer-events-none');
   });
 });

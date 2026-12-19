@@ -41,11 +41,14 @@ msgstr "%1 von %2 heruntergeladen (%3 übersprungen)."
 msgid "Downloaded %1 of %2."
 msgstr "%1 von %2 heruntergeladen."
 
-msgid "Set Home folder in File Manager first to enable downloads."
-msgstr "Lege zuerst den Start-Ordner im Dateimanager fest, um Downloads zu aktivieren."
-
 msgid "No books to download."
 msgstr "Keine Bücher zum Herunterladen."
+
+msgid "Pick a folder for downloaded books"
+msgstr "Ordner für heruntergeladene Bücher wählen"
+
+msgid "Set Home folder in File Manager first to enable downloads."
+msgstr "Lege zuerst den Start-Ordner im Dateimanager fest, um Downloads zu aktivieren."
 
 msgid "Library view"
 msgstr "Bibliotheksansicht"
@@ -95,6 +98,15 @@ msgstr "Absteigend"
 msgid "Ascending"
 msgstr "Aufsteigend"
 
+msgid "Download to"
+msgstr "Herunterladen nach"
+
+msgid "Download folder"
+msgstr "Download-Ordner"
+
+msgid "Ask each time"
+msgstr "Jedes Mal fragen"
+
 msgid "Actions"
 msgstr "Aktionen"
 
@@ -112,9 +124,6 @@ msgstr "Bibliothek erneut einlesen"
 
 msgid "Download folder…"
 msgstr "Download-Ordner …"
-
-msgid "Pick a folder for downloaded books"
-msgstr "Ordner für heruntergeladene Bücher wählen"
 
 msgid "Sign in to Readest to open the Library"
 msgstr "Bei Readest anmelden, um die Bibliothek zu öffnen"
@@ -184,6 +193,12 @@ msgstr "Dieses Buch aus Cloud und Gerät entfernen?"
 
 msgid "Remove"
 msgstr "Entfernen"
+
+msgid "Remove from Library, Keep File"
+msgstr "Aus Bibliothek entfernen, Datei behalten"
+
+msgid "Remove this book from your library and the cloud? The file stays on this device."
+msgstr "Dieses Buch aus der Bibliothek und der Cloud entfernen? Die Datei bleibt auf diesem Gerät."
 
 msgid "Remove from Cloud Only"
 msgstr "Nur aus Cloud entfernen"
@@ -349,6 +364,9 @@ msgstr "Buch-Fingerabdruck"
 
 msgid "Identifiers"
 msgstr "Bezeichner"
+
+msgid "File Name"
+msgstr "Dateiname"
 
 msgid "Last Synced"
 msgstr "Zuletzt synchronisiert"

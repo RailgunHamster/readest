@@ -1,7 +1,9 @@
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { Profiler } from 'react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 
-import type { Book, BookConfig } from '@/types/book';
+import type { Book, BookConfig, BookNote } from '@/types/book';
 import type { SystemSettings } from '@/types/settings';
 
 const h = vi.hoisted(() => {
@@ -9,7 +11,7 @@ const h = vi.hoisted(() => {
     hasWindow: true,
     isDesktopApp: false,
     saveSettings: vi.fn(async () => {}),
-    saveBookConfig: vi.fn(async () => {}),
+    saveBookConfig: vi.fn(async (_book: unknown, _config: unknown) => {}),
     saveLibraryBooks: vi.fn(async (_books: unknown[]) => {}),
   };
   return {
@@ -71,6 +73,7 @@ import ReaderContent from '@/app/reader/components/ReaderContent';
 import { flushPendingLibrarySave, useBookDataStore } from '@/store/bookDataStore';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useReaderStore } from '@/store/readerStore';
+import { eventDispatcher } from '@/utils/event';
 
 const book = {
   hash: 'h1',
@@ -125,5 +128,120 @@ describe('ReaderContent window close', () => {
     expect(h.appService.saveLibraryBooks).toHaveBeenCalled();
     const saved = h.appService.saveLibraryBooks.mock.calls.at(-1)![0] as Book[];
     expect(saved.find((b) => b.hash === 'h1')?.progress).toEqual([29, 39]);
+  });
+
+  // An answer typed in the book's own form fields reaches the store a second
+  // after the last keystroke; one typed just before closing must make this save.
+  test('saves form answers still waiting for the pause', async () => {
+    const answer: BookNote = {
+      id: 'form-1',
+      type: 'form',
+      cfi: 'epubcfi(/6/4!/4/2)',
+      note: 'Saturn V',
+      createdAt: 2,
+      updatedAt: 2,
+    };
+    const flush = (event: CustomEvent) => {
+      const { bookKey } = event.detail as { bookKey: string };
+      useBookDataStore.getState().setConfig(bookKey, { booknotes: [answer] });
+    };
+    eventDispatcher.on('flush-form-fields', flush);
+    try {
+      render(<ReaderContent settings={{} as SystemSettings} />);
+      await waitFor(() => expect(h.onCloseWindow).toHaveBeenCalled());
+      await h.onCloseWindow.mock.calls.at(-1)![0]();
+
+      const config = h.appService.saveBookConfig.mock.calls.at(-1)![1] as BookConfig;
+      expect(config.booknotes).toEqual([answer]);
+    } finally {
+      eventDispatcher.off('flush-form-fields', flush);
+    }
+  });
+
+  // Only the primary pane of a book saves its config here. A second pane of
+  // the same book saves its own waiting answers as it unmounts, which a flush
+  // here would leave with nothing to save.
+  test("leaves a second pane's form answers to that pane", async () => {
+    useReaderStore.setState({
+      viewStates: {
+        'h1-k1': { key: 'h1-k1', isPrimary: false } as NonNullable<
+          ReturnType<ReturnType<typeof useReaderStore.getState>['getViewState']>
+        >,
+      },
+    });
+    const flush = vi.fn();
+    eventDispatcher.on('flush-form-fields', flush);
+    try {
+      render(<ReaderContent settings={{} as SystemSettings} />);
+      await waitFor(() => expect(h.onCloseWindow).toHaveBeenCalled());
+      await h.onCloseWindow.mock.calls.at(-1)![0]();
+      expect(flush).not.toHaveBeenCalled();
+    } finally {
+      eventDispatcher.off('flush-form-fields', flush);
+    }
+  });
+});
+
+describe('ReaderContent subscriptions', () => {
+  beforeEach(() => {
+    useBookDataStore.setState({
+      booksData: {
+        h1: {
+          id: 'h1',
+          book,
+          file: null,
+          config: { progress: [29, 39], location: 'cfi-29', updatedAt: 1 } as BookConfig,
+          bookDoc: {} as NonNullable<
+            ReturnType<typeof useBookDataStore.getState>['booksData'][string]
+          >['bookDoc'],
+          isFixedLayout: false,
+        },
+      },
+    });
+    useReaderStore.setState({
+      viewStates: {
+        'h1-k1': { key: 'h1-k1', isPrimary: true, viewSettings: {} } as NonNullable<
+          ReturnType<ReturnType<typeof useReaderStore.getState>['getViewState']>
+        >,
+      },
+    });
+  });
+
+  afterEach(async () => {
+    cleanup();
+    await flushPendingLibrarySave();
+  });
+
+  // Every page turn writes the book's progress into its config; the reader below must not
+  // re-render for it
+  test('a progress write does not re-render it; a new book document does', async () => {
+    const onRender = vi.fn();
+    const { container } = render(
+      <Profiler id='reader' onRender={onRender}>
+        <ReaderContent settings={{} as SystemSettings} />
+      </Profiler>,
+    );
+    await waitFor(() => expect(container.querySelector('.reader-content')).not.toBeNull());
+    await act(async () => {});
+    onRender.mockClear();
+    act(() =>
+      useBookDataStore.setState((state) => ({
+        booksData: {
+          ...state.booksData,
+          h1: {
+            ...state.booksData['h1']!,
+            config: { ...state.booksData['h1']!.config!, progress: [30, 39], location: 'cfi-30' },
+          },
+        },
+      })),
+    );
+    expect(onRender).not.toHaveBeenCalled();
+    act(() =>
+      useBookDataStore.setState((state) => ({
+        booksData: { ...state.booksData, h1: { ...state.booksData['h1']!, bookDoc: null } },
+      })),
+    );
+    expect(onRender).toHaveBeenCalled();
+    expect(container.querySelector('.reader-content')).toBeNull();
   });
 });

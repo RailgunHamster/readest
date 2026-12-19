@@ -59,6 +59,9 @@ export interface CapturedTurnHost {
     | Promise<void | (() => void | Promise<void>)>;
   /** Whether a freshly captured frame is still safe to reveal and navigate. */
   isCaptureAllowed?: () => boolean;
+  /** Whether the live view may be parked on a neighbouring page to capture it,
+   * which the idle warm-up also skips under Read Aloud and Auto Scroll. */
+  isPreviewAllowed?: () => boolean;
   /**
    * Legacy host hook. The neutral paper renderer does not request a separate
    * theme image: decoding one would unnecessarily delay capture readiness.
@@ -360,7 +363,15 @@ export class CapturedPageTurn {
         target.dpr,
         style,
       );
-      if (surface && style === 'curl' && this.#host.prepareAdjacent && !surface.adjacentAbort) {
+      // A turn that joined this warm-up may already own the surface. Hiding
+      // it here would turn the page under an invisible sheet (#8779).
+      if (
+        surface &&
+        this.#preparedSurface === surface &&
+        style === 'curl' &&
+        this.#host.prepareAdjacent &&
+        !surface.adjacentAbort
+      ) {
         const abort = new AbortController();
         surface.adjacentAbort = abort;
         // Hide the idle outgoing texture during off-screen page previews.
@@ -567,10 +578,6 @@ export class CapturedPageTurn {
     // A following drag can be queued while the previous overlay is settling.
     // Never paint the new gesture's sample onto that older page.
     if (!active || active.dragSession !== session) return;
-    if (active.style !== 'curl') {
-      this.#applyDragSession(active, session);
-      return;
-    }
     // WebView can deliver several forwarded touch samples between paints.
     // Buffer the latest pose and submit one mesh per display frame instead
     // of making the GPU draw every intermediate, already obsolete position.

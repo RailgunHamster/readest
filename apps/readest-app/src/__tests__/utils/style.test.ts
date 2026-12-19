@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('@/utils/misc', async (importOriginal) => {
@@ -8,7 +9,13 @@ vi.mock('@/utils/misc', async (importOriginal) => {
   };
 });
 
-import { transformStylesheet, transformInlineFonts, getFootnoteStyles } from '@/utils/style';
+import {
+  applyViewportUnits,
+  transformStylesheet,
+  transformInlineFonts,
+  getFootnoteStyles,
+  wrapImportantColors,
+} from '@/utils/style';
 
 describe('transformStylesheet', () => {
   const VW = 1000;
@@ -162,18 +169,99 @@ describe('transformStylesheet', () => {
   });
 
   describe('vw/vh replacement', () => {
-    it('replaces vw with computed px', () => {
+    it('resolves vw against the live reader width with an initial fallback', () => {
       const css = '.w { width: 10vw; }';
       const result = transformStylesheet(css, VW, VH, VERTICAL);
-      // 10 * 1000 / 100 = 100px
-      expect(result).toContain('100px');
+      expect(result).toContain('calc(10*var(--readest-vw,10px))');
     });
 
-    it('replaces vh with computed px', () => {
-      const css = '.h { height: 50vh; }';
+    it('keeps negative and fractional viewport lengths valid', () => {
+      const css =
+        '.h { margin-top: -0.5vh; font-size: 5vh; content: "50vh"; background-image: url(50vh.png); }';
       const result = transformStylesheet(css, VW, VH, VERTICAL);
-      // 50 * 800 / 100 = 400px
-      expect(result).toContain('400px');
+      expect(result).toContain('margin-top: calc(-0.5*var(--readest-vh,8px))');
+      expect(result).toContain('font-size: calc(5*var(--readest-vh,8px))');
+      expect(result).toContain('content: "50vh"');
+      expect(result).toContain('url(50vh.png)');
+    });
+
+    it('keeps media query lengths independent of CSS variables', () => {
+      const result = transformStylesheet(
+        '@media (max-width: 50vw) { p { width: 20vw; } }',
+        VW,
+        VH,
+        VERTICAL,
+      );
+      expect(result).toContain('@media (max-width: 500px)');
+      expect(result).toContain('width: calc(20*var(--readest-vw,10px))');
+    });
+
+    it('resolves container query lengths against the reader, not the iframe', () => {
+      const result = transformStylesheet(
+        '@container (min-width: 40vw) { p { width: 1vw; } }',
+        VW,
+        VH,
+        VERTICAL,
+      );
+      expect(result).toContain('@container (min-width: 400px)');
+    });
+
+    it('rewrites every length in a value list and leaves identifiers alone', () => {
+      const result = transformStylesheet(
+        '.a-10vw, .x10vh { margin: 1vw 2.5vh,3vw; }',
+        VW,
+        VH,
+        VERTICAL,
+      );
+      expect(result).toBe(
+        '.a-10vw, .x10vh { margin: calc(1*var(--readest-vw,10px)) ' +
+          'calc(2.5*var(--readest-vh,8px)),calc(3*var(--readest-vw,10px)); }',
+      );
+    });
+
+    it('rewrites a length right after a comment and keeps an explicit plus sign', () => {
+      const result = transformStylesheet(
+        'p { width:/*note*/20vw; margin-left: +10vw; }',
+        VW,
+        VH,
+        VERTICAL,
+      );
+      expect(result).toBe(
+        'p { width:/*note*/calc(20*var(--readest-vw,10px)); ' +
+          'margin-left: calc(+10*var(--readest-vw,10px)); }',
+      );
+    });
+
+    it('reads exponent notation as one length', () => {
+      const result = transformStylesheet('p { width: 1e1vw; height: 2E-1vh; }', VW, VH, VERTICAL);
+      expect(result).toBe(
+        'p { width: calc(1e1*var(--readest-vw,10px)); height: calc(2E-1*var(--readest-vh,8px)); }',
+      );
+    });
+
+    it('resolves @import media conditions to px', () => {
+      const result = transformStylesheet(
+        '@import url(extra.css) screen and (max-width: 50vw);\np { width: 1vw; }',
+        VW,
+        VH,
+        VERTICAL,
+      );
+      expect(result).toContain('@import url(extra.css) screen and (max-width: 500px);');
+    });
+
+    it('keeps the reader font fallback on a viewport-sized font shorthand', () => {
+      const result = transformStylesheet('p { font: 5vh/1.2 serif; }', VW, VH, VERTICAL);
+      expect(result).toContain('var(--book-serif, serif)');
+    });
+
+    it('mirrors the reading area onto a section and skips one without a root', () => {
+      const doc = document.implementation.createHTMLDocument();
+      applyViewportUnits(doc, 600, 900, false);
+      expect(doc.documentElement.style.getPropertyValue('--readest-vw')).toBe('6px');
+      expect(doc.documentElement.style.getPropertyValue('--readest-vh')).toBe('9px');
+      // A section document can briefly have no root while the reader remounts.
+      const rootless = document.implementation.createDocument(null, null);
+      expect(() => applyViewportUnits(rootless, 600, 900, false)).not.toThrow();
     });
   });
 
@@ -404,6 +492,57 @@ describe('transformStylesheet', () => {
     });
   });
 
+  // Override Book Color loses to a book's !important color on a more specific
+  // selector, so those colors read --override-text-color first (#8697).
+  describe('!important text colors read --override-text-color', () => {
+    it('wraps every !important text color shape', () => {
+      const cases: [string, string][] = [
+        ['div.class-0-238 { color: #1a3a6e !important; }', '#1a3a6e'],
+        ['h2.titulo span{color:#8b0000!important}', '#8b0000'],
+        ['a.toc { color: navy ! important; }', 'navy'],
+        ['.t { COLOR: rgb(26, 58, 110) !IMPORTANT }', 'rgb(26, 58, 110)'],
+        ['.t { font-size: 1em;color: hsl(210 60% 30%) !important }', 'hsl(210 60% 30%)'],
+        ['h2.t span { color: var(--accent) !important }', 'var(--accent)'],
+      ];
+      for (const [css, value] of cases) {
+        const result = transformStylesheet(css, VW, VH, VERTICAL);
+        expect(result).toContain(`color: var(--override-text-color, ${value}) !important`);
+      }
+    });
+
+    it('leaves other colors and declarations alone', () => {
+      for (const css of [
+        '.t { color: #1a3a6e; }',
+        '.t { background-color: #f5f5f5 !important; }',
+        '.t { border-color: #1a3a6e !important; }',
+        '.t { -webkit-text-fill-color: #1a3a6e !important; }',
+        '.t { color: inherit !important; }',
+        '.t { color: currentColor !important; }',
+        '.t { color: transparent !important; }',
+        // the override can't change a background the book pins with
+        // !important, so its text color stays paired with it
+        '.t { background-color: #cccccc !important; color: #333 !important; }',
+        '.t { color: #333 !important; background: #fff url(a.png) !important; }',
+      ]) {
+        expect(transformStylesheet(css, VW, VH, VERTICAL)).not.toContain('--override-text-color');
+      }
+    });
+
+    it('wraps a color only once when transformed twice', () => {
+      const once = transformStylesheet('.t { color: #1a3a6e !important; }', VW, VH, VERTICAL);
+      expect(transformStylesheet(once, VW, VH, VERTICAL)).toBe(once);
+    });
+
+    it('wraps !important colors in style attributes', () => {
+      expect(wrapImportantColors('color: #1a3a6e !important')).toBe(
+        'color: var(--override-text-color, #1a3a6e) !important',
+      );
+      expect(wrapImportantColors('color: #1a3a6e')).toBe('color: #1a3a6e');
+      const pinned = 'background-color:#fff !important; color:#000 !important';
+      expect(wrapImportantColors(pinned)).toBe(pinned);
+    });
+  });
+
   describe('fixed-layout documents', () => {
     it('leaves authored colors alone so the page renders as authored (#5649)', () => {
       const css = '.text { color: #000000; } .named { color: black; }';
@@ -471,6 +610,23 @@ describe('transformStylesheet', () => {
       expect(result).toContain('height: calc(var(--full-height) * 1px) !important');
       expect(result).toContain('min-height: calc(var(--full-height) * 1px) !important');
       expect(result).toContain('max-height: calc(var(--full-height) * 1px) !important');
+    });
+
+    it('repeats the side bleed only in later rules for the same selector', () => {
+      const css = [
+        '.band { width: 90%; }',
+        '.band { duokan-bleed: lefttopright; }',
+        '.band  { width: 116% !important; margin-top: -4% !important; margin-left: -8% !important; }',
+        '.band img { width: 116% !important; }',
+      ].join('\n');
+      const rules = transformStylesheet(css, VW, VH, VERTICAL).split('\n');
+      const sides =
+        /margin-left: calc\(-1 \* var\(--page-margin-left\)\) !important; margin-right: .*width: calc\(var\(--full-width\) \* 1px\) !important; }$/;
+      expect(rules[0]).toBe('.band { width: 90%; }');
+      expect(rules[1]).toContain('margin-top: calc(-1 * var(--page-margin-top)) !important');
+      expect(rules[2]).toMatch(sides);
+      expect(rules[2]).not.toContain('--page-margin-top');
+      expect(rules[3]).toBe('.band img { width: 116% !important; }');
     });
 
     it('does not add bleed styles when vertical is true', () => {
@@ -712,31 +868,19 @@ describe('transformStylesheet', () => {
   // The paginator sizes the section iframe to the whole multi-column strip, so
   // `(orientation: ...)` inside a section describes the strip, not a page — and
   // the strip is derived from the content, so the query and the page count feed
-  // each other and the layout never settles (#6038).
+  // each other and the layout never settles (#6038). The reading area can turn
+  // while the book is open, so applyOrientationMedia resolves the feature on the
+  // parsed sheet (style-orientation.browser.test.ts); the text pass leaves it.
   describe('orientation media queries', () => {
     const LANDSCAPE_CSS = '@media screen and (orientation: landscape) { div { column-count: 2; } }';
-    const PORTRAIT_CSS = '@media screen and (orientation:portrait) { div { column-count: 2; } }';
 
-    it('keeps a landscape block when the reader viewport is landscape', () => {
-      const result = transformStylesheet(LANDSCAPE_CSS, 1000, 800, VERTICAL);
-      expect(result).toContain('@media screen and (min-width: 0px)');
-      expect(result).not.toContain('orientation');
-    });
-
-    it('drops a landscape block when the reader viewport is portrait', () => {
-      const result = transformStylesheet(LANDSCAPE_CSS, 800, 1000, VERTICAL);
-      expect(result).toContain('@media screen and (min-width: 999999px)');
-      expect(result).not.toContain('orientation');
-    });
-
-    it('keeps a portrait block when the reader viewport is portrait', () => {
-      const result = transformStylesheet(PORTRAIT_CSS, 800, 1000, VERTICAL);
-      expect(result).toContain('@media screen and (min-width: 0px)');
-    });
-
-    it('drops a portrait block when the reader viewport is landscape', () => {
-      const result = transformStylesheet(PORTRAIT_CSS, 1000, 800, VERTICAL);
-      expect(result).toContain('@media screen and (min-width: 999999px)');
+    it('leaves the feature for the reader to resolve, whatever the open-book viewport', () => {
+      expect(transformStylesheet(LANDSCAPE_CSS, 1000, 800, VERTICAL)).toContain(
+        '@media screen and (orientation: landscape)',
+      );
+      expect(transformStylesheet(LANDSCAPE_CSS, 800, 1000, VERTICAL)).toContain(
+        '@media screen and (orientation: landscape)',
+      );
     });
 
     it('leaves the rest of the query and its declarations intact', () => {

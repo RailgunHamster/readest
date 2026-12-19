@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
+import { detectLanguage } from '@/utils/lang';
 import { TxtToEpubConverter } from '@/utils/txt';
 
 type TxtConverterExtractAPI = {
@@ -342,6 +343,31 @@ describe('createChapterRegexps — English (en) regex matching', () => {
 // Chinese chapter extraction (end-to-end)
 // ---------------------------------------------------------------------------
 describe('extractChaptersFromSegment — Chinese (zh)', () => {
+  it('should keep 第N回 titles when the file opens with a header of links (#7435)', () => {
+    const text = [
+      '书名：红楼梦',
+      '原始网址：https://www.example.com/book/1234567.html',
+      '封面图片地址：https://images.example.com/cover/9f2c1d7e4b6a8c0d3e5f7a9b1c2d4e6f_640_ori.file',
+      '![https://i.example.com/a1/%E7%AC%AC%E4%B8%80%E5%9B%9E1.png](chapter-8e6cd58956107bec68aecfb07415078b3eb77ca0.png)',
+      '![https://i.example.com/a2/%E7%AC%AC%E4%B8%80%E5%9B%9E2.png](chapter-75e6f6ad5478b5e978c8a044a80d3bb595991b9a.png)',
+      '第一回 甄士隐梦幻识通灵 贾雨村风尘怀闺秀',
+      '此开卷第一回也。作者自云：因曾历过一番梦幻之后，故将真事隐去。',
+      '第二回 贾夫人仙逝扬州城 冷子兴演说荣国府',
+      '诗云：一局输赢料不真，香销茶尽尚逡巡。',
+      '第三回 贾雨村夤缘复旧职 林黛玉抛父进京都',
+      '却说雨村忙回头看时，不是别人。',
+    ].join('\n');
+    // The converter detects the language from the first 1024 characters.
+    const titles = extractChapters(text, detectLanguage(text.slice(0, 1024))).map((c) => c.title);
+    expect(titles).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('第一回'),
+        expect.stringContaining('第二回'),
+        expect.stringContaining('第三回'),
+      ]),
+    );
+  });
+
   it('should extract chapters from text with 第N章 headings', () => {
     const text = [
       '这是一些前言内容',
@@ -488,6 +514,57 @@ describe('extractChaptersFromSegment — Chinese (zh)', () => {
     expect(titles.some((t) => t.includes('番外 第1章'))).toBe(true);
     expect(titles.some((t) => t.includes('番外 第2章'))).toBe(true);
     expect(titles.some((t) => t.includes('番外 灰猫'))).toBe(true);
+  });
+
+  it('should keep a hyphen in a chapter title (issue #8666)', () => {
+    const text = [
+      '第六十九章 护身符',
+      '这是第六十九章的正文内容。',
+      '第七十章 “2-049”抵达',
+      '这是第七十章的正文内容。',
+      '第一百三十九章 研究“3-0782”',
+      '这是第一百三十九章的正文内容。',
+    ].join('\n');
+    const chapters = extractChapters(text, 'zh');
+    expect(chapters.map((c) => c.title)).toEqual([
+      '第六十九章 护身符',
+      '第七十章 “2-049”抵达',
+      '第一百三十九章 研究“3-0782”',
+    ]);
+    expect(chapters[1]!.content).toBe(
+      '<h2>第七十章 “2-049”抵达</h2><p>这是第七十章的正文内容。</p>',
+    );
+  });
+
+  it('should not take prose with a hyphen for a chapter title', () => {
+    const prose = [
+      '第一封信-是写给母亲的。',
+      '第七十章的故事发生在2-3年前，那时候主角还没有离开家乡，他每天都在村口等待着远方的来信。',
+    ];
+    const text = ['第一章 开始', ...prose, '第二章 继续', '正文。'].join('\n');
+    const chapters = extractChapters(text, 'zh');
+    expect(chapters.map((c) => c.title)).toEqual(['第一章 开始', '第二章 继续']);
+    expect(chapters[0]!.content).toBe(`<h2>第一章 开始</h2><p>${prose.join('</p><p>')}</p>`);
+  });
+
+  it('should keep a hyphen in a 一、 heading title (issue #8666)', () => {
+    const text = [
+      '一、1840-1842年的鸦片战争',
+      '这是第一节的正文内容。',
+      '二、甲午战争',
+      '这是第二节的正文内容。',
+      '三、辛亥革命',
+      '这是第三节的正文内容。',
+    ].join('\n');
+    const chapters = extractChapters(text, 'zh');
+    expect(chapters.map((c) => c.title)).toEqual([
+      '一、1840-1842年的鸦片战争',
+      '二、甲午战争',
+      '三、辛亥革命',
+    ]);
+    expect(chapters[0]!.content).toBe(
+      '<h2>一、1840-1842年的鸦片战争</h2><p>这是第一节的正文内容。</p>',
+    );
   });
 });
 

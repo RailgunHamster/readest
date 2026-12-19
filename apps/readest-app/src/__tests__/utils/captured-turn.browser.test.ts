@@ -5,6 +5,8 @@ import {
   type CapturedTurnStyle,
 } from '@/app/reader/utils/capturedTurn';
 import { PageCurlRenderer } from '@/utils/pageCurl';
+import { PagePushRenderer } from '@/utils/pagePush';
+import { PageSlideRenderer } from '@/utils/pageSlide';
 
 // Choreography tests for the captured page-turn controller (readest#555):
 // capture the page → overlay the captured bitmap → instantly navigate the
@@ -397,6 +399,27 @@ describe('CapturedPageTurn (browser)', () => {
     await vi.waitFor(() => expect(gl.isContextLost()).toBe(true));
   });
 
+  it.each([
+    'push',
+    'slide',
+  ] as const)('coalesces %s touch bursts once per display frame', async (style) => {
+    expect(await controller.beginDrag(true, false, style)).toBe(true);
+    const render = vi.spyOn(
+      style === 'push' ? PagePushRenderer.prototype : PageSlideRenderer.prototype,
+      'render',
+    );
+    try {
+      for (let i = 1; i <= 10; i++) controller.moveDrag(i / 20, 0.5);
+      expect(render).not.toHaveBeenCalled();
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      expect(render).toHaveBeenCalledOnce();
+      expect(render).toHaveBeenLastCalledWith(0.5, { x: 1, y: 0.5 }, false);
+      await controller.endDrag(true);
+    } finally {
+      render.mockRestore();
+    }
+  });
+
   it('coalesces Curl touch bursts into one display frame using the latest position', async () => {
     expect(await controller.beginDrag(true, false, 'curl')).toBe(true);
     const render = vi.spyOn(PageCurlRenderer.prototype, 'render');
@@ -677,6 +700,48 @@ describe('CapturedPageTurn (browser)', () => {
     expect(await warming).toBe(true);
     expect(await turning).toBe(true);
     expect(capture).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a Curl turn visible when it claims a warm-up still in flight', async () => {
+    // A rapid key press lands while the idle warm-up is capturing. The turn
+    // takes that surface, so the warm-up's neighbour previews must not hide
+    // it: the page would change with no sheet over it (readest#8779).
+    const png = await makePngBuffer();
+    let resolveCapture!: (image: ArrayBuffer) => void;
+    capture.mockImplementationOnce(
+      () =>
+        new Promise<ArrayBuffer>((resolve) => {
+          resolveCapture = resolve;
+        }),
+    );
+    const opacityAtNavigation: string[] = [];
+    navigate.mockImplementation(async () => {
+      const overlay = host.querySelector<HTMLElement>('[data-captured-turn-prepared]');
+      opacityAtNavigation.push(overlay?.style.opacity ?? 'none');
+    });
+    const previewing = new CapturedPageTurn(
+      {
+        getHostElement: () => host,
+        getContentRect: contentRect,
+        capture,
+        navigate,
+        prepareAdjacent: async () => [null, null],
+      },
+      { duration: 40 },
+    );
+    try {
+      const warming = previewing.prepareCapture('curl');
+      await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce());
+      const turning = previewing.turn(true, false, 'curl');
+      resolveCapture(png);
+      await warming;
+
+      expect(await turning).toBe(true);
+      expect(capture).toHaveBeenCalledOnce();
+      expect(opacityAtNavigation).toEqual(['1']);
+    } finally {
+      previewing.dispose();
+    }
   });
 
   it('does not let a late mismatched warm-up replace the active turn surface', async () => {
@@ -1529,6 +1594,7 @@ describe('CapturedPageTurn (browser)', () => {
     expect(began).toBe(true);
     const sheet = slideSheet();
     controller.moveDrag(0.5, 0.5);
+    await waitForPaint();
     expect(new DOMMatrixReadOnly(getComputedStyle(sheet).transform).e).toBeCloseTo(-W / 2, 0);
     await controller.endDrag(true);
     expect(navigate).toHaveBeenCalledTimes(1);
@@ -1866,6 +1932,7 @@ describe('CapturedPageTurn (browser)', () => {
     const ending = slow.endDrag(true);
 
     slow.moveDrag(0.9, 0.5);
+    await Promise.resolve();
     expect(new DOMMatrixReadOnly(getComputedStyle(sheet).transform).e).toBeCloseTo(-W * 0.25, 0);
 
     slow.dispose();

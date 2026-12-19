@@ -1,3 +1,5 @@
+// @vitest-environment happy-dom
+import { readFlowState } from '@/services/sync/dataFlow/log';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import type { SetStateAction } from 'react';
@@ -60,6 +62,12 @@ vi.mock('@/services/sync/syncCategories', () => ({
 vi.mock('@/services/sync/file/runLibrarySync', () => ({
   runFileBookUpload,
   runFileBookDownload,
+}));
+
+const downloadBookOrbitEbook = vi.hoisted(() => vi.fn(async (): Promise<boolean> => true));
+vi.mock('@/services/bookorbit/librarySync', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/bookorbit/librarySync')>()),
+  downloadBookOrbitEbook,
 }));
 
 vi.mock('@/services/transferManager', () => ({
@@ -260,6 +268,7 @@ describe('useBookTransferActions download routing (issue #5062)', () => {
   });
 
   it('falls back to an immediate Readest Cloud download when opening a cloud-shelf book', async () => {
+    localStorage.clear();
     routing.readestEnabled = true;
     routing.backends = ['webdav'];
     runFileBookDownload.mockResolvedValueOnce(false);
@@ -274,6 +283,12 @@ describe('useBookTransferActions download routing (issue #5062)', () => {
     expect(queueDownload).not.toHaveBeenCalled();
     expect(updateBook).toHaveBeenCalledWith(envConfig, book);
     expect(ok).toBe(true);
+    expect(readFlowState().entries[0]).toMatchObject({
+      connector: 'readest-cloud',
+      direction: 'pull',
+      kind: 'books',
+      count: 1,
+    });
   });
 
   it('falls back to a file backend when the book is not in Readest Cloud storage', async () => {
@@ -377,5 +392,70 @@ describe('useBookTransferActions download routing (issue #5062)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('useBookTransferActions BookOrbit books', () => {
+  it('downloads a matched Readest Cloud book from the cloud when this device has no BookOrbit account', async () => {
+    downloadBookOrbitEbook.mockResolvedValueOnce(false);
+    const downloadBook = vi.fn(async () => {});
+    const { result, updateBook } = setup({ downloadBook } as unknown as AppService);
+    const book = makeBook({
+      uploadedAt: 12345,
+      metadata: {
+        title: 'Title',
+        author: 'Author',
+        language: 'en',
+        bookOrbitSource: 'bookorbit:ebook:1:2',
+      },
+    });
+
+    const ok = await result.current.handleBookDownload(book, { queued: false });
+
+    expect(downloadBookOrbitEbook).toHaveBeenCalled();
+    expect(downloadBook).toHaveBeenCalledWith(book, false, false, expect.any(Function));
+    expect(updateBook).toHaveBeenCalledWith(envConfig, book);
+    expect(ok).toBe(true);
+  });
+
+  it('downloads a linked Readest Cloud book from the cloud when the BookOrbit server cannot be reached', async () => {
+    downloadBookOrbitEbook.mockRejectedValueOnce(new Error('BookOrbit file download failed: 503'));
+    const downloadBook = vi.fn(async () => {});
+    const { result } = setup({ downloadBook } as unknown as AppService);
+    const book = makeBook({
+      uploadedAt: 12345,
+      metadata: {
+        title: 'Title',
+        author: 'Author',
+        language: 'en',
+        bookOrbitSource: 'bookorbit:ebook:1:2',
+      },
+    });
+
+    const ok = await result.current.handleBookDownload(book, { queued: false });
+
+    expect(downloadBook).toHaveBeenCalledWith(book, false, false, expect.any(Function));
+    expect(ok).toBe(true);
+  });
+
+  it('reports a failed BookOrbit download of a book kept nowhere else without trying the cloud', async () => {
+    downloadBookOrbitEbook.mockRejectedValueOnce(new Error('BookOrbit file download failed: 503'));
+    const downloadBook = vi.fn(async () => {});
+    const dispatchSpy = vi.spyOn(eventDispatcher, 'dispatch');
+    const { result } = setup({ downloadBook } as unknown as AppService);
+    const book = makeBook({
+      metadata: {
+        title: 'Title',
+        author: 'Author',
+        language: 'en',
+        bookOrbitSource: 'bookorbit:ebook:1:2',
+      },
+    });
+
+    const ok = await result.current.handleBookDownload(book, { queued: false });
+
+    expect(downloadBook).not.toHaveBeenCalled();
+    expect(ok).toBe(false);
+    expect(dispatchSpy).toHaveBeenCalledWith('toast', expect.objectContaining({ type: 'error' }));
   });
 });

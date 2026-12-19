@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -135,6 +136,17 @@ describe('flow marks', () => {
   it('round-trips on unchanged lines', () => {
     const lines = [line(100, 500, 200)];
     expect(fromFlow(toFlow(underline, lines), lines)).toEqual([underline]);
+  });
+
+  // A hyphenated word spans two lines, however short the mark on it is.
+  it('keeps a wobbly mark on the line it is nearest to', () => {
+    const lines = [line(100, 500, 200), line(100, 524, 200)];
+    const wobbly: [number, number][] = [
+      [120, 519],
+      [140, 524],
+      [160, 519],
+    ];
+    expect(fromFlow(toFlow(wobbly, lines), lines)).toHaveLength(1);
   });
 
   it('follows the words onto two lines when they re-wrap, one piece per line', () => {

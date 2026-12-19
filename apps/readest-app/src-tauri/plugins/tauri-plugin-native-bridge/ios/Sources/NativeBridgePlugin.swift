@@ -269,6 +269,9 @@ class MediaKeyHandler {
   private weak var webView: WKWebView?
   private var registered = false
   private let commandCenter = MPRemoteCommandCenter.shared()
+  // native-tts registers its own targets on this shared center, so keep our
+  // tokens and remove only those on stop.
+  private var targets: [(MPRemoteCommand, Any)] = []
 
   func start(webView: WKWebView) {
     self.webView = webView
@@ -276,22 +279,28 @@ class MediaKeyHandler {
     registered = true
     commandCenter.nextTrackCommand.isEnabled = true
     commandCenter.previousTrackCommand.isEnabled = true
-    commandCenter.nextTrackCommand.addTarget { [weak self] _ in
+    let next = commandCenter.nextTrackCommand.addTarget { [weak self] _ in
       self?.forward("MediaNext")
       return .success
     }
-    commandCenter.previousTrackCommand.addTarget { [weak self] _ in
+    let previous = commandCenter.previousTrackCommand.addTarget { [weak self] _ in
       self?.forward("MediaPrevious")
       return .success
     }
+    targets = [
+      (commandCenter.nextTrackCommand, next),
+      (commandCenter.previousTrackCommand, previous),
+    ]
     logger.log("MediaKeyHandler: started")
   }
 
   func stop() {
     if !registered { return }
     registered = false
-    commandCenter.nextTrackCommand.removeTarget(nil)
-    commandCenter.previousTrackCommand.removeTarget(nil)
+    for (command, token) in targets {
+      command.removeTarget(token)
+    }
+    targets.removeAll()
     logger.log("MediaKeyHandler: stopped")
   }
 
@@ -383,10 +392,13 @@ private final class SelectionTouchObserver: UIGestureRecognizer {
     forward("touchstart", touch: touch)
   }
 
+  /// Forwards the tracked finger at up to 60 Hz so claimed edge turns can
+  /// continue when WebKit suppresses DOM touch events. Other touches are ignored.
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
     guard let touch = trackedTouch, touches.contains(touch) else { return }
-    // Match Android's ~10/s bridge rate; start/end/cancel are never throttled.
-    guard touch.timestamp - lastMoveTime >= 0.1 else { return }
+    // Edge page turns also use this stream when WebKit loses the DOM touch.
+    // Keep their fallback finger tracking at display cadence, rather than 10Hz.
+    guard touch.timestamp - lastMoveTime >= 1.0 / 60.0 else { return }
     lastMoveTime = touch.timestamp
     forward("touchmove", touch: touch)
   }
@@ -429,16 +441,39 @@ class WebViewLifecycleManager: NSObject {
   private var backgroundTimeThreshold: TimeInterval = 180.0
   /// Called when the page is lost or replaced by a new document.
   var onDocumentChange: (() -> Void)?
+  // The page showing now, across client-side navigation too (pushState
+  // changes the WebView's URL without a didFinish), for reopening it when the
+  // content process dies (#8924). Kept in memory only: a cold launch has none
+  // and opens the saved full-load URL as before, so an app killed on the
+  // audiobook player doesn't relaunch into it and start playing.
+  private var currentRoute: String?
+  private var urlObservation: NSKeyValueObservation?
+  // When a termination last reopened currentRoute. A page whose load kills
+  // the content process would otherwise be reopened forever; a second
+  // termination this soon falls back to the saved URL instead.
+  private var lastRouteRecovery: Date?
+  private let routeRecoveryWindow: TimeInterval = 60
+  // The route a termination reopened. Its load isn't a page the app opened
+  // itself, so didFinish doesn't save it: a later cold launch would reopen
+  // it, and the player would start playing.
+  private var reopenedRoute: String?
 
   func startMonitoring(webView: WKWebView) {
     self.webView = webView
     originalNavigationDelegate = webView.navigationDelegate
     webView.navigationDelegate = self
+    urlObservation = webView.observe(\.url, options: [.new]) { [weak self] _, change in
+      guard let urlString = (change.newValue ?? nil)?.absoluteString,
+        urlString.hasPrefix("http") || urlString.hasPrefix("tauri")
+      else { return }
+      self?.currentRoute = urlString
+    }
     isMonitoring = true
     logger.log("WebViewLifecycleManager: Started monitoring WebView")
   }
 
   func stopMonitoring() {
+    urlObservation = nil
     isMonitoring = false
     if let original = originalNavigationDelegate {
       webView?.navigationDelegate = original
@@ -557,7 +592,17 @@ extension WebViewLifecycleManager: WKNavigationDelegate {
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     logger.error("WebViewLifecycleManager: WebContent process TERMINATED!️")
     onDocumentChange?()
-    recoverWebView(webView, reason: "process_terminated")
+    let recentlyReopened = lastRouteRecovery.map {
+      Date().timeIntervalSince($0) < routeRecoveryWindow
+    }
+    if recentlyReopened != true, let route = currentRoute, let url = URL(string: route) {
+      lastRouteRecovery = Date()
+      reopenedRoute = route
+      logger.log("WebViewLifecycleManager: Reloading the current route: \(route)")
+      webView.load(URLRequest(url: url))
+    } else {
+      recoverWebView(webView, reason: "process_terminated")
+    }
 
     if let original = originalNavigationDelegate,
       original.responds(to: #selector(webViewWebContentProcessDidTerminate(_:)))
@@ -571,7 +616,9 @@ extension WebViewLifecycleManager: WKNavigationDelegate {
     if let url = webView.url {
       let urlString = url.absoluteString
 
-      if urlString.hasPrefix("http") || urlString.hasPrefix("tauri") {
+      if urlString == reopenedRoute {
+        reopenedRoute = nil
+      } else if urlString.hasPrefix("http") || urlString.hasPrefix("tauri") {
         UserDefaults.standard.set(urlString, forKey: "tauri_last_valid_url")
         logger.log("WebViewLifecycleManager: Saved valid URL")
       }
@@ -1046,14 +1093,16 @@ class NativeBridgePlugin: Plugin {
 
   // Suppress a piece of the OS selection UI. target "gesture": the long-press
   // text selection for non-editable content, while instant-highlight owns the
-  // hold (see TextSelectionSuppressor). target "menu" is a no-op here — the
-  // iOS selection menu is suppressed unconditionally by ContextMenuSuppressor,
-  // which probes editability natively at menu-build time.
+  // hold (see TextSelectionSuppressor). target "menu": the edit menu for
+  // non-editable content, which ContextMenuSuppressor keeps off until the app
+  // lifts it for selected app text (#8045).
   @objc public func set_selection_suppressed(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(SetSelectionSuppressedRequestArgs.self)
-    if args.target == "gesture" {
-      DispatchQueue.main.async {
+    DispatchQueue.main.async {
+      if args.target == "gesture" {
         TextSelectionSuppressor.setSuppressed(args.suppressed)
+      } else if args.target == "menu" {
+        ContextMenuSuppressor.suppressed = args.suppressed
       }
     }
     invoke.resolve()
@@ -1108,7 +1157,14 @@ class NativeBridgePlugin: Plugin {
       // prefersStatusBarHidden and setPrefersStatusBarHidden:, which calls
       // setNeedsStatusBarAppearanceUpdate. Needs
       // UIViewControllerBasedStatusBarAppearance = YES in Info.plist.
-      let applied = self.setPrefersStatusBarHidden(!visible, on: keyWindow.rootViewController)
+      let rootViewController = keyWindow.rootViewController
+      let applied = self.setPreference(
+        "setPrefersStatusBarHidden:", to: !visible, on: rootViewController)
+      // The home indicator hides with the status bar, never on its own: iOS
+      // empties the Dynamic Island while an app hides either one, so other
+      // apps' Live Activities show wherever the status bar does (#7471).
+      _ = self.setPreference(
+        "setPrefersHomeIndicatorAutoHidden:", to: !visible, on: rootViewController)
       keyWindow.layoutIfNeeded()
       // The safe area follows the status bar a moment later (iPhone Duo's side
       // strip is an 84pt inset on the inner display). Resolve once it has, so
@@ -1138,17 +1194,21 @@ class NativeBridgePlugin: Plugin {
     return windows.first(where: { $0.isKeyWindow }) ?? windows.first
   }
 
-  /// Returns false when the view controller does not respond to tao's
-  /// `setPrefersStatusBarHidden:`, so the caller can report the failure.
-  private func setPrefersStatusBarHidden(_ hidden: Bool, on viewController: UIViewController?) -> Bool {
-    let selector = NSSelectorFromString("setPrefersStatusBarHidden:")
+  /// Calls one of tao's TaoUIViewController setters, such as
+  /// `setPrefersStatusBarHidden:`, which also asks UIKit to re-read the
+  /// preference. Returns false when the view controller does not respond to
+  /// it, so the caller can report the failure.
+  private func setPreference(
+    _ setterName: String, to value: Bool, on viewController: UIViewController?
+  ) -> Bool {
+    let selector = NSSelectorFromString(setterName)
     guard let viewController = viewController, viewController.responds(to: selector) else {
-      logger.error("Root view controller cannot hide the status bar: \(String(describing: viewController))")
+      logger.error("Root view controller has no \(setterName): \(String(describing: viewController))")
       return false
     }
     typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
     let setter = unsafeBitCast(viewController.method(for: selector), to: Setter.self)
-    setter(viewController, selector, hidden)
+    setter(viewController, selector, value)
     return true
   }
 
@@ -1743,6 +1803,12 @@ class NativeBridgePlugin: Plugin {
       }
       var query = secureItemBaseQuery(args.key)
       query[kSecValueData as String] = data
+      if args.deviceBound == true {
+        // Device-bound items never migrate to another device (device-to-device
+        // transfer or restore), so their absence proves this app container
+        // moved to a new physical device (#7558).
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+      }
       // Replace any existing entry. Delete-then-add keeps the
       // accessibility class consistent across SDK versions.
       SecItemDelete(query as CFDictionary)
@@ -2116,6 +2182,25 @@ class NativeBridgePlugin: Plugin {
       }
       invoke.resolve(["status": "timeout"])
     }
+  }
+
+  @objc public func on_device_llm_status(_ invoke: Invoke) {
+    invoke.resolve(OnDeviceLLM.status())
+  }
+
+  @objc public func on_device_llm_generate(_ invoke: Invoke) {
+    guard let args = try? invoke.parseArgs(OnDeviceLLMGenerateArgs.self) else {
+      return invoke.reject("Failed to parse arguments")
+    }
+    OnDeviceLLM.generate(args, invoke: invoke)
+  }
+
+  @objc public func on_device_llm_cancel(_ invoke: Invoke) {
+    guard let args = try? invoke.parseArgs(OnDeviceLLMCancelArgs.self) else {
+      return invoke.reject("Failed to parse arguments")
+    }
+    OnDeviceLLM.cancel(args.requestId)
+    invoke.resolve()
   }
 
   /// Hold a strong reference to the active folder picker delegate so
@@ -2557,6 +2642,9 @@ class SyncPassphraseSetArgs: Decodable {
 class SecureItemSetArgs: Decodable {
   let key: String
   let value: String
+  // When true, store with ThisDeviceOnly accessibility so the item does
+  // not migrate with the app container to another device (#7558).
+  let deviceBound: Bool?
 }
 
 class SecureItemGetArgs: Decodable {

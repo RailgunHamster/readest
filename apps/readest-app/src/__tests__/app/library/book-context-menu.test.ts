@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
 import { getBookContextMenuItemIds } from '@/app/library/utils/libraryUtils';
@@ -140,6 +141,14 @@ describe('getBookContextMenuItemIds', () => {
       'share',
       'delete',
     ]);
+  });
+
+  it('does not offer Upload for a downloaded BookOrbit book, which stays out of cloud storage', () => {
+    const book = createBook({
+      downloadedAt: 1,
+      metadata: { title: 'T', author: 'A', language: 'en', bookOrbitSource: 'bookorbit:ebook:1:2' },
+    });
+    expect(getBookContextMenuItemIds(book)).not.toContain('upload');
   });
 
   it('omits download/upload/share for a book that is neither downloaded nor uploaded', () => {

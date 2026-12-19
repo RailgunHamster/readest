@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { NodeDatabaseService } from '@/services/database/nodeDatabaseService';
@@ -36,6 +37,29 @@ describe('SqliteTTSCacheStore', () => {
     expect(execute.mock.calls.length).toBeLessThanOrEqual(5);
     const status = (await store.getSectionStatuses()).get(4);
     expect(status).toMatchObject({ total: 251, recorded: 1 });
+  });
+
+  test('a renumbered section keeps each recorded key with its mark', async () => {
+    const store = makeStore(1024 * 1024);
+    // Listened before separators left the manifest: A, ****, B, C.
+    await store.registerSectionMarks(5, ['0:0', '1:0', '2:0', '3:0']);
+    const keys = { kA: 1000, kB: 2000, kC: 9000 };
+    for (const [key, durationMs] of Object.entries(keys)) {
+      await store.put(key, { ...entry(4), durationMs }, { voice: 'v' });
+    }
+    await store.recordMarkKey(5, 0, 'kA');
+    await store.recordMarkKey(5, 2, 'kB');
+    await store.recordMarkKey(5, 3, 'kC');
+
+    await store.registerSectionMarks(5, ['0:0', '2:0', '3:0']);
+
+    expect(await store.getSectionDurations(5, 'v')).toEqual(
+      new Map([
+        [0, 1],
+        [1, 2],
+        [2, 9],
+      ]),
+    );
   });
 
   test('tells which keys are cached in one query, however many', async () => {

@@ -2,9 +2,12 @@ import { DOUBLE_CLICK_INTERVAL_THRESHOLD_MS, LONG_HOLD_THRESHOLD } from '@/servi
 import { eventDispatcher } from '@/utils/event';
 import type { ImageViewerGesture, ViewSettings } from '@/types/book';
 import { findGlossWord } from '@/app/reader/utils/wordlensRuby';
+import { xrayNameAt } from '@/app/reader/utils/xrayNames';
 import { TURN_GESTURE_LEFT_INSET_ATTRIBUTE } from './brightnessGesture';
+import { getReadingSurfaceModal, hasReaderModal } from './readerOverlay';
 import { hasScrollRoomY } from './wheelGesture';
 import { toParentViewportPoint } from './annotatorUtil';
+import { isTextAtPoint } from './crossDocSelection';
 import {
   createTurnGestureIntent,
   NATIVE_CAPTURED_TURN_ATTRIBUTE,
@@ -192,6 +195,14 @@ const suppressDomClick = (event: MouseEvent) => {
   event.stopImmediatePropagation();
 };
 
+// Documents whose last mouse release dismissed the selection toolbar. Its click
+// still reaches highlights and links, but doesn't turn the page (#7361).
+const selectionDismissClicks = new WeakSet<EventTarget>();
+
+export const markSelectionDismissClick = (doc: Document) => {
+  selectionDismissClicks.add(doc);
+};
+
 const consumeSuppressedDomClick = (bookKey: string, event: MouseEvent, now: number) => {
   const imageHold = imageHoldClicks.get(bookKey);
   if (imageHold) {
@@ -251,15 +262,18 @@ export const handleClickCapture = (bookKey: string, event: MouseEvent, isFixedLa
 
 // The event's position in main-window viewport coordinates: iframe client
 // coordinates offset by the frame's on-screen rect. The rect already includes
-// any zoom transform on the frame's ancestors, so client sizes are rescaled.
-const getWindowPoint = (event: MouseEvent) => {
-  const win = event.view;
+// any zoom transform on the frame's ancestors, so the window's size is
+// rescaled. (The root measures only one page in quirks mode, #8982.)
+const getWindowPoint = (
+  event: { clientX: number; clientY: number },
+  win: Window | null | undefined,
+) => {
   const frame = win?.frameElement;
   if (!win || !frame) return { windowX: event.clientX, windowY: event.clientY };
   const rect = frame.getBoundingClientRect();
-  const { clientWidth, clientHeight } = win.document.documentElement;
-  const scaleX = clientWidth ? rect.width / clientWidth : 1;
-  const scaleY = clientHeight ? rect.height / clientHeight : 1;
+  const { innerWidth, innerHeight } = win;
+  const scaleX = innerWidth ? rect.width / innerWidth : 1;
+  const scaleY = innerHeight ? rect.height / innerHeight : 1;
   return {
     windowX: rect.left + event.clientX * scaleX,
     windowY: rect.top + event.clientY * scaleY,
@@ -292,6 +306,30 @@ const getKeyStatus = (event?: MouseEvent | WheelEvent | TouchEvent) => {
 };
 
 export const handleKeydown = (bookKey: string, event: KeyboardEvent) => {
+  // A modal dialog owns the keys, even when focus slipped into the book: they
+  // must not turn the page behind it (#7732). A popup over the book (the
+  // instant dictionary) is not modal: Escape typed in the book closes it.
+  if (hasReaderModal()) {
+    // This book's Paragraph Mode handles the key as if typed on it, so Up/Down
+    // still step its paragraphs, and takes focus back (#8263).
+    const surface = getReadingSurfaceModal(bookKey);
+    if (!surface) return;
+    surface.focus({ preventScroll: true });
+    const { key, code, ctrlKey, shiftKey, altKey, metaKey, repeat } = event;
+    const forwarded = new KeyboardEvent('keydown', {
+      key,
+      code,
+      ctrlKey,
+      shiftKey,
+      altKey,
+      metaKey,
+      repeat,
+      bubbles: true,
+      cancelable: true,
+    });
+    if (!surface.dispatchEvent(forwarded)) event.preventDefault();
+    return;
+  }
   const target = event.target as HTMLElement | null;
   const interactiveTarget =
     !!target?.isContentEditable ||
@@ -377,6 +415,8 @@ export const handleKeyup = (bookKey: string, event: KeyboardEvent) => {
 };
 
 export const handleMousedown = (bookKey: string, event: MouseEvent) => {
+  // Some PDF releases dismiss the selection without generating a click.
+  if (event.currentTarget) selectionDismissClicks.delete(event.currentTarget);
   isMouseDown = true;
   if (longHoldTimeout) clearTimeout(longHoldTimeout);
   longHoldTimeout = setTimeout(() => {
@@ -400,7 +440,7 @@ export const handleMousedown = (bookKey: string, event: MouseEvent) => {
       offsetX: event.offsetX,
       offsetY: event.offsetY,
       // Anchor point for the autoscroll indicator, which renders in the parent.
-      ...(event.button === 1 ? getWindowPoint(event) : null),
+      ...(event.button === 1 ? getWindowPoint(event, event.view) : null),
       ...getKeyStatus(event),
     },
     '*',
@@ -493,10 +533,17 @@ export const handleWheel = (bookKey: string, event: WheelEvent) => {
       clientY: event.clientY,
       offsetX: event.offsetX,
       offsetY: event.offsetY,
+      ...(event.ctrlKey ? getWindowPoint(event, event.view) : null),
       ...getKeyStatus(event),
     },
     '*',
   );
+};
+
+// Ctrl+wheel and trackpad pinches zoom a fixed-layout book, so the browser must
+// not zoom or scroll as well.
+export const preventBrowserZoom = (event: WheelEvent) => {
+  if (event.ctrlKey) event.preventDefault();
 };
 
 // A tappable media element under the pointer, resolved to the payload the image
@@ -555,6 +602,16 @@ export const getContextMenuImage = (
   return doc.getImageAt?.(event.clientX, event.clientY) ?? null;
 };
 
+// A hold on blank table space, with no text selected in the section.
+const isBlankTableHold = (event: MouseEvent) => {
+  const doc = (event.target as Node | null)?.ownerDocument;
+  return (
+    !!doc &&
+    doc.getSelection()?.isCollapsed !== false &&
+    !isTextAtPoint(doc, event.clientX, event.clientY)
+  );
+};
+
 // A full-bleed cover or full-page illustration spans the page-turn zones, so
 // tapping it has to stay a page turn (#6424). Half a page separates such pages
 // from inline figures.
@@ -607,6 +664,24 @@ export const handleClick = (
 ) => {
   const now = Date.now();
   if (consumeSuppressedDomClick(bookKey, event, now)) return;
+  // A tap the book's own script handled (it cancelled the click; Foliate
+  // cancels only link clicks), or one on a form control or its label in the
+  // book, belongs to the book, e.g. a Go diagram's replay controls (#7769).
+  // It still counts as a click, so a page turn pending from the tap before it
+  // is cancelled.
+  const tapped = event.target as Element | null;
+  if (
+    (event.defaultPrevented && !tapped?.closest('a[href]')) ||
+    tapped?.closest('button, input, select, textarea, label')
+  ) {
+    lastClickTime = now;
+    return;
+  }
+  const dismissedSelection =
+    !!event.currentTarget &&
+    event.button === 0 &&
+    event.detail > 0 &&
+    selectionDismissClicks.delete(event.currentTarget);
   // Decide at release; waiting for a possible double-click must not extend a hold.
   const isLongHold = !longHoldTimeout;
 
@@ -677,16 +752,17 @@ export const handleClick = (
       !footnote && !opensNote(element) && !(isFixedLayout && element?.closest('a'))
         ? detectMediaTarget(element)
         : null;
-    // A book whose images open on a long press taps through them (#7145).
-    const heldImage =
-      target?.elementType === 'image' && getImageViewerGesture(bookKey) === 'longPress'
-        ? target
-        : null;
-    const media = heldImage ? null : target;
+    // A book whose images and tables open on a long press taps through them
+    // (#7145, #6872). A hold on a table's text, or a drag selecting it, is
+    // left to text selection.
+    const longPressMedia = getImageViewerGesture(bookKey) === 'longPress' ? target : null;
+    const heldMedia =
+      longPressMedia?.elementType === 'table' && !isBlankTableHold(event) ? null : longPressMedia;
+    const media = longPressMedia ? null : target;
     const pageMedia = media && element && (isFixedLayout || fillsPage(element)) ? media : null;
     if (
       !media &&
-      !(heldImage && isLongHold) &&
+      !(heldMedia && isLongHold) &&
       element?.closest('sup, a, audio, video') &&
       !element?.closest('a.duokan-footnote:not([href])')
     ) {
@@ -715,9 +791,9 @@ export const handleClick = (
     }
 
     // if long hold is detected, we don't want to send single click event; a
-    // mouse held on an image is the long press that opens the viewer.
+    // mouse held on an image or table is the long press that opens the viewer.
     if (isLongHold) {
-      if (heldImage) window.postMessage({ type: 'iframe-open-media', bookKey, ...heldImage }, '*');
+      if (heldMedia) window.postMessage({ type: 'iframe-open-media', bookKey, ...heldMedia }, '*');
       return;
     }
 
@@ -727,6 +803,14 @@ export const handleClick = (
     if (glossWord) {
       const ruby = element?.closest('ruby.wl-gloss') ?? null;
       eventDispatcher.dispatch('wordlens-dictionary', { bookKey, element: ruby, word: glossWord });
+      return;
+    }
+
+    // X-Ray: a tap on a name it underlines opens what it knows (#8015).
+    const xrayName = element && xrayNameAt(element.ownerDocument, event.clientX, event.clientY);
+    if (xrayName) {
+      const { clientX: x, clientY: y } = event;
+      eventDispatcher.dispatch('xray-name', { bookKey, range: xrayName, x, y });
       return;
     }
 
@@ -740,6 +824,7 @@ export const handleClick = (
       return;
     }
 
+    if (dismissedSelection) return;
     window.postMessage(
       {
         type: 'iframe-single-click',
@@ -750,7 +835,7 @@ export const handleClick = (
         clientY: event.clientY,
         offsetX: event.offsetX,
         offsetY: event.offsetY,
-        ...getWindowPoint(event),
+        ...getWindowPoint(event, event.view),
         ...getKeyStatus(event),
         ...(pageMedia && { media: pageMedia }),
       },
@@ -759,9 +844,9 @@ export const handleClick = (
   };
   if (!doubleClickDisabled.current) {
     setTimeout(() => {
-      if (Date.now() - lastClickTime >= DOUBLE_CLICK_INTERVAL_THRESHOLD_MS) {
-        postSingleClick();
-      }
+      // No click came since this one. Timed from now instead, a timer the
+      // thread ran late (#8018) reads a double-click as a single one.
+      if (lastClickTime === now) postSingleClick();
     }, DOUBLE_CLICK_INTERVAL_THRESHOLD_MS);
   } else {
     // Mouse clicks remain synchronous. A touch-synthesized click waits one
@@ -781,10 +866,12 @@ const handleTouchEv = (bookKey: string, event: TouchEvent, type: string) => {
       const touch = touchList[i];
       if (touch) {
         touches.push({
+          identifier: touch.identifier,
           clientX: touch.clientX,
           clientY: touch.clientY,
           screenX: touch.screenX,
           screenY: touch.screenY,
+          ...(touchList.length > 1 ? getWindowPoint(touch, event.view) : null),
         });
       }
     }
@@ -881,7 +968,7 @@ const handleTouchEv = (bookKey: string, event: TouchEvent, type: string) => {
     {
       type: type,
       bookKey,
-      timeStamp: Date.now(),
+      timeStamp: performance.now(),
       targetTouches,
       changedTouches,
       ...getKeyStatus(event),
@@ -916,6 +1003,10 @@ export const handleTouchStart = (bookKey: string, event: TouchEvent) => {
 };
 
 export const handleTouchMove = (bookKey: string, event: TouchEvent) => {
+  // With one finger left of a pinch, the browser would start a scroll of its own,
+  // and hold back the finger's moves for a moment as it does.
+  const root = event.view?.frameElement?.getRootNode() as ShadowRoot | undefined;
+  if (event.cancelable && root?.host?.hasAttribute('pinching')) event.preventDefault();
   handleTouchEv(bookKey, event, 'iframe-touchmove');
 };
 

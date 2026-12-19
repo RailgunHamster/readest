@@ -19,13 +19,26 @@ use tauri::TitleBarStyle;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_fs::FsExt;
+// These plugins only register on mobile, but capabilities/default.json names
+// their permissions and tauri-build resolves those on every target, so the
+// crates must stay dependencies everywhere. Mark them used so cargo's
+// unused_dependencies lint (Rust 1.100) doesn't flag them on desktop.
+#[cfg(desktop)]
+use tauri_plugin_biometric as _;
+#[cfg(desktop)]
+use tauri_plugin_haptics as _;
+#[cfg(not(target_os = "ios"))]
+use tauri_plugin_sign_in_with_apple as _;
 
 #[cfg(desktop)]
 use tauri::{Listener, Url};
+mod atomic_write;
 mod backup_zip;
 #[cfg(target_os = "macos")]
 mod browser_cookies_macos;
 mod browser_fetch;
+#[cfg(all(target_os = "linux", any(feature = "cef", test)))]
+mod cef_local_network;
 mod clip_url;
 mod comic_parser;
 mod cover_thumbnail;
@@ -54,6 +67,7 @@ mod sentry_config;
 #[cfg(desktop)]
 mod spawn_fresh_browser;
 mod transfer_file;
+mod tts_pack;
 mod web_browser;
 #[cfg(desktop)]
 mod window_state;
@@ -644,7 +658,9 @@ pub fn run() {
             }),
             _ => cef,
         };
-        builder.runtime(cef)
+        builder
+            .runtime(cef)
+            .on_page_load(cef_local_network::allow_for_app_page)
     };
 
     let builder = builder
@@ -676,8 +692,18 @@ pub fn run() {
             windows::get_explorer_thumbnails_enabled,
             #[cfg(target_os = "windows")]
             windows::set_explorer_thumbnails_enabled,
+            #[cfg(target_os = "windows")]
+            windows::tray::get_tray_settings,
+            #[cfg(target_os = "windows")]
+            windows::tray::set_tray_settings,
+            #[cfg(target_os = "windows")]
+            windows::tray::set_tray_labels,
+            #[cfg(target_os = "windows")]
+            windows::tray::closes_to_tray,
             dir_scanner::read_dir,
+            atomic_write::write_file_atomic,
             backup_zip::write_backup_zip,
+            tts_pack::tts_write_pack,
             backup_zip::extract_backup_zip,
             epub_parser::parse_epub_metadata,
             epub_parser::extract_epub_cover_full,
@@ -748,6 +774,10 @@ pub fn run() {
     let builder = builder.plugin(
         tauri_plugin_single_instance::Builder::new()
             .callback(move |app, argv, cwd| {
+                // Closed to the tray or started in it (#8727): a relaunch
+                // brings it back.
+                #[cfg(windows)]
+                windows::tray::show_hidden_main(app);
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.set_focus();
                 }
@@ -816,6 +846,9 @@ pub fn run() {
         None => builder,
     };
 
+    #[cfg(windows)]
+    let builder = builder.on_window_event(windows::tray::on_window_event);
+
     builder
         .setup(|#[allow(unused_variables)] app| {
             // When running with the webdriver feature (E2E/integration tests),
@@ -833,6 +866,9 @@ pub fn run() {
                 app.manage(discord_client);
             }
             app.manage(localsend::LocalSendState::default());
+
+            #[cfg(windows)]
+            let start_in_tray = windows::tray::init(app.handle());
 
             #[cfg(desktop)]
             {
@@ -1053,7 +1089,9 @@ pub fn run() {
                 {
                     use std::sync::atomic::{AtomicBool, Ordering};
                     use std::sync::Arc;
-                    let theme_shown = Arc::new(AtomicBool::new(false));
+                    // Starting in the tray counts as shown, so neither the
+                    // event nor the timeout maps the window (#8727).
+                    let theme_shown = Arc::new(AtomicBool::new(start_in_tray));
                     if let Some(theme_window) = app.get_webview_window("main") {
                         {
                             let theme_shown = Arc::clone(&theme_shown);

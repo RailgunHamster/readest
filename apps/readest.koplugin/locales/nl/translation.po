@@ -41,11 +41,14 @@ msgstr "%1 van %2 gedownload (%3 overgeslagen)."
 msgid "Downloaded %1 of %2."
 msgstr "%1 van %2 gedownload."
 
-msgid "Set Home folder in File Manager first to enable downloads."
-msgstr "Stel eerst de Home-map in de bestandsbeheerder in om downloads in te schakelen."
-
 msgid "No books to download."
 msgstr "Geen boeken om te downloaden."
+
+msgid "Pick a folder for downloaded books"
+msgstr "Kies een map voor gedownloade boeken"
+
+msgid "Set Home folder in File Manager first to enable downloads."
+msgstr "Stel eerst de Home-map in de bestandsbeheerder in om downloads in te schakelen."
 
 msgid "Library view"
 msgstr "Bibliotheekweergave"
@@ -95,6 +98,15 @@ msgstr "Aflopend"
 msgid "Ascending"
 msgstr "Oplopend"
 
+msgid "Download to"
+msgstr "Downloaden naar"
+
+msgid "Download folder"
+msgstr "Downloadmap"
+
+msgid "Ask each time"
+msgstr "Elke keer vragen"
+
 msgid "Actions"
 msgstr "Acties"
 
@@ -112,9 +124,6 @@ msgstr "Bibliotheek opnieuw scannen"
 
 msgid "Download folder…"
 msgstr "Downloadmap …"
-
-msgid "Pick a folder for downloaded books"
-msgstr "Kies een map voor gedownloade boeken"
 
 msgid "Sign in to Readest to open the Library"
 msgstr "Meld je aan bij Readest om de bibliotheek te openen"
@@ -184,6 +193,12 @@ msgstr "Dit boek uit cloud en apparaat verwijderen?"
 
 msgid "Remove"
 msgstr "Verwijderen"
+
+msgid "Remove from Library, Keep File"
+msgstr "Uit bibliotheek verwijderen, bestand behouden"
+
+msgid "Remove this book from your library and the cloud? The file stays on this device."
+msgstr "Dit boek uit je bibliotheek en de cloud verwijderen? Het bestand blijft op dit apparaat staan."
 
 msgid "Remove from Cloud Only"
 msgstr "Alleen uit cloud verwijderen"
@@ -349,6 +364,9 @@ msgstr "Vingerafdruk van boek"
 
 msgid "Identifiers"
 msgstr "Identificatoren"
+
+msgid "File Name"
+msgstr "Bestandsnaam"
 
 msgid "Last Synced"
 msgstr "Laatst gesynchroniseerd"

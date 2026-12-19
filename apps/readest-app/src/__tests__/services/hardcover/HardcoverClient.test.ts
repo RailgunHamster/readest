@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { HardcoverClient } from '@/services/hardcover/HardcoverClient';
 import { getContentMd5 } from '@/utils/misc';
@@ -1217,6 +1218,285 @@ describe('HardcoverClient', () => {
     expect(updateReadCall).toBeDefined();
     const variables = updateReadCall?.[1] as { edition_id?: unknown };
     expect(variables.edition_id).toBeNull();
+  });
+
+  describe('audiobook edition chosen on Hardcover (#7685)', () => {
+    const book = {
+      createdAt: 1711737600000,
+      title: 'Project Hail Mary',
+      author: 'Andy Weir',
+      metadata: { isbn: '9780593135204' },
+    } as unknown as Book;
+    const textEdition = { id: 101, pages: 476, reading_format_id: 4 };
+    const audioEdition = { id: 909, pages: null, reading_format_id: 2, audio_seconds: 58000 };
+    const bookRow = (userBook: Record<string, unknown>) => ({
+      id: 202,
+      title: 'Project Hail Mary',
+      pages: 476,
+      editions: [textEdition],
+      user_books: [{ id: 303, status_id: 2, edition: textEdition, ...userBook }],
+    });
+    const linked = { progress: [25, 100], hardcover: { bookId: 202, title: 'Project Hail Mary' } };
+
+    test('sends time listened on the read when it is on an audiobook edition', async () => {
+      respond({ me: { id: 1 } });
+      respond({
+        books: [
+          bookRow({
+            user_book_reads: [{ id: 505, started_at: '2026-11-01', edition: audioEdition }],
+          }),
+        ],
+      });
+      respond({ update_user_book_read: { id: 505, error: null } });
+
+      await client.pushProgress(book, linked as BookConfig);
+
+      const update = requestBodies().find((body) => body.query.includes('mutation UpdateRead'));
+      // 25% of 58000 s, and the read stays on the audiobook edition.
+      expect(update?.variables).toEqual({
+        id: 505,
+        edition_id: 909,
+        progress_seconds: 14500,
+        started_at: '2026-11-01',
+      });
+      expect(update?.query).toContain('progress_seconds: $progress_seconds');
+      expect(update?.query).not.toContain('progress_pages');
+      const getBooks = requestBodies().find((body) => body.query.includes('query GetBooks'));
+      expect(getBooks?.query).toMatch(/user_book_reads[\s\S]*audio_seconds/);
+    });
+
+    test('sends time listened on a new read when the shelf entry is an audiobook edition', async () => {
+      respond({ me: { id: 1 } });
+      respond({
+        editions: [
+          {
+            ...textEdition,
+            book: {
+              id: 202,
+              title: 'Project Hail Mary',
+              pages: 476,
+              user_books: [{ id: 303, status_id: 2, edition: audioEdition, user_book_reads: [] }],
+            },
+          },
+        ],
+      });
+      respond({ insert_user_book_read: { id: 505, error: null } });
+
+      await client.pushProgress(book, { progress: [100, 200] } as BookConfig);
+
+      const insert = requestBodies().find((body) => body.query.includes('mutation InsertRead'));
+      expect(insert?.variables).toEqual({
+        user_book_id: 303,
+        edition_id: 909,
+        progress_seconds: 29000,
+        started_at: '2024-03-29',
+      });
+      expect(insert?.query).toContain('progress_seconds: $progress_seconds');
+      const getEdition = requestBodies().find((body) => body.query.includes('query GetEdition'));
+      expect(getEdition?.query).toMatch(/user_books[\s\S]*audio_seconds/);
+    });
+
+    test('keeps notes on the text edition and its pages', async () => {
+      respond({ me: { id: 1 } });
+      respond({
+        books: [
+          {
+            ...bookRow({
+              user_book_reads: [{ id: 505, started_at: '2026-11-01', edition: audioEdition }],
+            }),
+            pages: 400,
+          },
+        ],
+      });
+      respond({ reading_journals: [] });
+      fetchMock.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve([{ data: { insert_reading_journal: { id: 999 } } }]),
+      });
+      const note = { id: 'n1', type: 'annotation', text: 'Marley was dead', page: 450 };
+
+      await client.syncBookNotes(book, {
+        hardcover: linked.hardcover,
+        booknotes: [note],
+      } as unknown as BookConfig);
+
+      const journal = (fetchMock.mock.calls as FetchMockCall[])
+        .map((call) => JSON.parse(call[1]?.body ?? '{}'))
+        .find(Array.isArray)?.[0] as { variables: Record<string, unknown> };
+      expect(journal.variables).toMatchObject({ edition_id: 101, page: 450, possible: 476 });
+    });
+
+    test('keeps pages on a text edition when the audiobook edition has no length', async () => {
+      respond({ me: { id: 1 } });
+      respond({
+        books: [
+          bookRow({
+            user_book_reads: [
+              {
+                id: 505,
+                started_at: '2026-11-01',
+                edition: { ...audioEdition, audio_seconds: null },
+              },
+            ],
+          }),
+        ],
+      });
+      respond({ update_user_book_read: { id: 505, error: null } });
+
+      await client.pushProgress(book, linked as BookConfig);
+
+      const update = requestBodies().find((body) => body.query.includes('mutation UpdateRead'));
+      expect(update?.variables).toEqual({
+        id: 505,
+        edition_id: 101,
+        progress_pages: 119,
+        started_at: '2026-11-01',
+      });
+    });
+  });
+
+  describe('pullProgress (#8725)', () => {
+    const book = { title: 'Project Hail Mary', author: 'Andy Weir' } as Book;
+    const link = { bookId: 202, title: 'Project Hail Mary' };
+    const linked = { hardcover: link } as BookConfig;
+    const textEdition = { id: 101, pages: 300, reading_format_id: 1 };
+    const audioEdition = { id: 909, pages: null, reading_format_id: 2, audio_seconds: 58000 };
+    const bookRow = (userBooks: unknown[], extra: Record<string, unknown> = {}) => ({
+      books: [
+        {
+          id: 202,
+          title: 'Project Hail Mary',
+          pages: 476,
+          editions: [textEdition],
+          user_books: userBooks,
+          ...extra,
+        },
+      ],
+    });
+    const shelved = (reads: unknown[]) => [
+      { id: 303, status_id: 2, edition: textEdition, user_book_reads: reads },
+    ];
+    const mutations = () => requestBodies().filter((body) => body.query.includes('mutation'));
+
+    test('reads the pages of the read in progress, on the edition it is on', async () => {
+      respond({ me: { id: 1 } });
+      respond(
+        bookRow(
+          shelved([
+            { id: 505, started_at: '2026-11-01', progress_pages: 144, edition: textEdition },
+          ]),
+        ),
+      );
+
+      await expect(client.pullProgress(book, linked)).resolves.toEqual({
+        link,
+        progress: { current: 144, total: 300, unit: 'pages' },
+      });
+      const getBooks = requestBodies().find((body) => body.query.includes('query GetBooks'));
+      expect(getBooks?.query).toMatch(/user_book_reads[\s\S]*progress_pages/);
+      expect(mutations()).toEqual([]);
+    });
+
+    test('reads time listened when the read is on an audiobook edition', async () => {
+      respond({ me: { id: 1 } });
+      respond(
+        bookRow(
+          shelved([
+            { id: 505, started_at: '2026-11-01', progress_seconds: 14500, edition: audioEdition },
+          ]),
+        ),
+      );
+
+      await expect(client.pullProgress(book, linked)).resolves.toEqual({
+        link,
+        progress: { current: 14500, total: 58000, unit: 'seconds' },
+      });
+      const getBooks = requestBodies().find((body) => body.query.includes('query GetBooks'));
+      expect(getBooks?.query).toMatch(/user_book_reads[\s\S]*progress_seconds/);
+    });
+
+    test('reads the progress of a book matched by ISBN', async () => {
+      respond({ me: { id: 1 } });
+      respond({
+        editions: [
+          {
+            ...textEdition,
+            book: {
+              id: 202,
+              title: 'Project Hail Mary',
+              pages: 476,
+              user_books: shelved([
+                { id: 505, started_at: null, progress_pages: 30, edition: textEdition },
+              ]),
+            },
+          },
+        ],
+      });
+      const withIsbn = { ...book, metadata: { isbn: '9780593135204' } } as unknown as Book;
+
+      await expect(client.pullProgress(withIsbn, {} as BookConfig)).resolves.toEqual({
+        link,
+        progress: { current: 30, total: 300, unit: 'pages' },
+      });
+      const getEdition = requestBodies().find((body) => body.query.includes('query GetEdition'));
+      expect(getEdition?.query).toMatch(/user_book_reads[\s\S]*progress_pages/);
+    });
+
+    test('caps a position past the last page of the edition', async () => {
+      respond({ me: { id: 1 } });
+      respond(
+        bookRow(
+          shelved([{ id: 505, started_at: null, progress_pages: 320, edition: textEdition }]),
+        ),
+      );
+
+      await expect(client.pullProgress(book, linked)).resolves.toMatchObject({
+        progress: { current: 300, total: 300 },
+      });
+    });
+
+    test('finds no progress without a read in progress, and never shelves the book', async () => {
+      respond({ me: { id: 1 } });
+      respond(bookRow(shelved([])));
+      await expect(client.pullProgress(book, linked)).resolves.toEqual({ link, progress: null });
+
+      respond(
+        bookRow(shelved([{ id: 505, started_at: null, progress_pages: 0, edition: textEdition }])),
+      );
+      await expect(client.pullProgress(book, linked)).resolves.toEqual({ link, progress: null });
+
+      respond(bookRow([]));
+      await expect(client.pullProgress(book, linked)).resolves.toEqual({ link, progress: null });
+      expect(mutations()).toEqual([]);
+    });
+
+    test('fails when the book resolves to nothing or Hardcover has no page count', async () => {
+      respond({ me: { id: 1 } });
+      respond({ books: [] });
+      await expect(client.pullProgress(book, linked)).rejects.toThrow(
+        'Unable to resolve this book in Hardcover',
+      );
+
+      const noPages = { id: 101, pages: null, reading_format_id: 1 };
+      respond(
+        bookRow(
+          [
+            {
+              id: 303,
+              status_id: 2,
+              edition: noPages,
+              user_book_reads: [
+                { id: 505, started_at: null, progress_pages: 10, edition: noPages },
+              ],
+            },
+          ],
+          { pages: null, editions: [noPages] },
+        ),
+      );
+      await expect(client.pullProgress(book, linked)).rejects.toThrow(
+        'Hardcover has no page count for this book',
+      );
+    });
   });
 });
 

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { KOSyncClient } from '@/services/sync/KOSyncClient';
+import { md5 } from 'js-md5';
+import { KOSyncClient, getKOSyncFilename } from '@/services/sync/KOSyncClient';
 import { Book } from '@/types/book';
 import { KOSyncSettings } from '@/types/settings';
 
@@ -106,6 +107,62 @@ describe('KOSyncClient – filename checksums', () => {
       'eff390be0b42c506d89e5a2ef5b79c36',
     );
     expect(new KOSyncClient(makeConfig()).getDocumentDigest(book)).toBe('abs-content-hash');
+  });
+
+  const opdsBook = (author: unknown): Book =>
+    ({
+      ...makeBook(),
+      title: 'Good Omens: The Nice and Accurate Prophecies.',
+      author: 'Terry Pratchett and Neil Gaiman',
+      format: 'EPUB',
+      originalFilename: 'Good Omens - Terry Pratchett.epub',
+      metadata: { title: 'Good Omens', author, language: 'en' },
+    }) as Book;
+
+  it.each([
+    [
+      'author-title',
+      [{ name: 'Terry Pratchett' }, { name: 'Neil Gaiman' }],
+      'Terry Pratchett, Neil Gaiman - Good Omens_ The Nice and Accurate Prophecies.epub',
+    ],
+    [
+      'title-author',
+      [{ name: 'Terry Pratchett' }, { name: 'Neil Gaiman' }],
+      'Good Omens_ The Nice and Accurate Prophecies. - Terry Pratchett, Neil Gaiman.epub',
+    ],
+    [
+      'author-title',
+      'Terry Pratchett',
+      'Terry Pratchett - Good Omens_ The Nice and Accurate Prophecies.epub',
+    ],
+    ['author-title', [], 'Good Omens_ The Nice and Accurate Prophecies.epub'],
+    ['original', [{ name: 'Terry Pratchett' }], 'Good Omens - Terry Pratchett.epub'],
+  ] as const)('names the file %s like KOReader names OPDS downloads (%j)', (format, author, filename) => {
+    const book = { ...opdsBook(author), author: author.length ? 'Terry Pratchett' : '' };
+    const client = new KOSyncClient(
+      makeConfig({ checksumMethod: 'filename', filenameFormat: format }),
+    );
+    expect(getKOSyncFilename(book, format)).toBe(filename);
+    expect(client.getDocumentDigest(book)).toBe(md5(filename));
+  });
+
+  it('names a multilingual author as written in the book, whatever the UI language', () => {
+    // Foliate keys an author's name map by the element's own language first,
+    // then its alternate scripts; the UI language (en here) must not pick one.
+    const book = opdsBook([{ name: { ja: '村上春樹', en: 'Haruki Murakami' } }]);
+    expect(getKOSyncFilename(book, 'author-title')).toBe(
+      '村上春樹 - Good Omens_ The Nice and Accurate Prophecies.epub',
+    );
+  });
+
+  it("hashes a book's own file name over the chosen format", () => {
+    const book = opdsBook([{ name: 'Terry Pratchett' }]);
+    book.metadata!.kosyncFilename = 'Pratchett, Terry - Good Omens.epub';
+    for (const filenameFormat of ['original', 'author-title', 'title-author'] as const) {
+      const client = new KOSyncClient(makeConfig({ checksumMethod: 'filename', filenameFormat }));
+      expect(client.getDocumentDigest(book)).toBe(md5('Pratchett, Terry - Good Omens.epub'));
+    }
+    expect(new KOSyncClient(makeConfig()).getDocumentDigest(book)).toBe(book.hash);
   });
 
   it.each([
@@ -236,6 +293,105 @@ describe('KOSyncClient.connect – server validation', () => {
 
     expect(result.success).toBe(false);
     expect(mock).toHaveBeenCalled();
+  });
+});
+
+describe('KOSyncClient.checkConnection', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('never registers an account when the credentials are refused', async () => {
+    const fetchMock = setFetch(async () => jsonResponse(401, { message: 'Unauthorized' }));
+
+    const result = await new KOSyncClient(makeConfig()).checkConnection();
+
+    expect(result).toEqual({ success: false, message: 'Invalid credentials.' });
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(0);
+    for (const [url] of fetchMock.mock.calls) expect(String(url)).toContain('/users/auth');
+  });
+
+  it('passes for a KOReader Sync server that accepts the login', async () => {
+    setFetch(async () => jsonResponse(200, { authorized: 'OK' }));
+
+    expect((await new KOSyncClient(makeConfig()).checkConnection()).success).toBe(true);
+  });
+
+  it('fails on a web page answering at the server URL', async () => {
+    setFetch(async () => htmlPage());
+
+    expect((await new KOSyncClient(makeConfig()).checkConnection()).success).toBe(false);
+  });
+
+  it('reports an unreachable server', async () => {
+    setFetch(async () => {
+      throw new Error('Network down');
+    });
+
+    expect(await new KOSyncClient(makeConfig()).checkConnection()).toEqual({
+      success: false,
+      message: 'Network down',
+    });
+  });
+});
+
+describe('KOSyncClient.lastError', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const client = () => new KOSyncClient(makeConfig({ userkey: 'key' }));
+
+  it('names a failed read', async () => {
+    setFetch(async () => jsonResponse(500, {}));
+    const kosync = client();
+
+    expect(await kosync.getProgress(makeBook())).toBeNull();
+    expect(kosync.lastError).toBe('HTTP 500');
+  });
+
+  it('stays empty when the server has no position for the book', async () => {
+    setFetch(async () => jsonResponse(404, {}));
+    const kosync = client();
+
+    expect(await kosync.getProgress(makeBook())).toBeNull();
+    expect(kosync.lastError).toBeNull();
+  });
+
+  it('names a refused write and clears after one that works', async () => {
+    setFetch(async () => jsonResponse(403, {}));
+    const kosync = client();
+
+    expect(await kosync.updateProgress(makeBook(), 'pos', 0.5)).toBe(false);
+    expect(kosync.lastError).toBe('HTTP 403');
+
+    setFetch(async () => jsonResponse(200, {}));
+    expect(await kosync.updateProgress(makeBook(), 'pos', 0.5)).toBe(true);
+    expect(kosync.lastError).toBeNull();
+  });
+
+  it('pushes through a server that redirects the write (#8888)', async () => {
+    // KOSync routes PUT /syncs/progress only: a GET there is a 404.
+    setFetch(async (url, init) =>
+      url === 'http://192.168.1.50/syncs/progress'
+        ? new Response(null, { status: 301, headers: { Location: '/kosync/syncs/progress' } })
+        : jsonResponse((init as RequestInit).method === 'PUT' ? 200 : 404, {}),
+    );
+    const kosync = client();
+
+    const sent = await kosync.updateProgress(makeBook(), 'pos', 0.5);
+    expect(kosync.lastError).toBeNull();
+    expect(sent).toBe(true);
   });
 });
 

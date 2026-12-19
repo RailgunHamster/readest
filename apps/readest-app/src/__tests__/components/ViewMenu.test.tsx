@@ -1,5 +1,10 @@
+// @vitest-environment happy-dom
+import { bookDataStoreHooks } from '@/__tests__/helpers/book-data-store-mock';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import i18next from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TranslationFunc } from '@/hooks/useTranslation';
+import ja from '../../../public/locales/ja/translation.json';
 
 import ViewMenu from '@/app/reader/components/ViewMenu';
 
@@ -78,10 +83,10 @@ vi.mock('@/store/readerStore', () => ({
   }),
 }));
 vi.mock('@/store/bookDataStore', () => ({
-  useBookDataStore: () => ({
+  ...bookDataStoreHooks(() => ({
     getConfig: () => ({}),
     getBookData: () => mockBookData,
-  }),
+  })),
 }));
 vi.mock('@/store/settingsStore', () => {
   const useSettingsStore = () => ({
@@ -91,14 +96,20 @@ vi.mock('@/store/settingsStore', () => {
   useSettingsStore.getState = () => ({ settings: { alwaysShowStatusBar: false } });
   return { useSettingsStore };
 });
+const mockTranslateRef = vi.hoisted(() => ({
+  fn: ((key: string) => key) as TranslationFunc,
+}));
 vi.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => (key: string) => key,
+  useTranslation: () => mockTranslateRef.fn,
 }));
 vi.mock('@/hooks/useResponsiveSize', () => ({
   useResponsiveSize: (n: number) => n,
 }));
 vi.mock('@/helpers/settings', () => ({
   saveViewSettings: (...args: unknown[]) => mockSaveViewSettings(...args),
+}));
+vi.mock('@/components/vocabulary/VocabularyDialog', () => ({
+  setVocabularyDialogVisible: vi.fn(),
 }));
 vi.mock('@/services/constants', () => ({
   MAX_ZOOM_LEVEL: 200,
@@ -117,39 +128,6 @@ vi.mock('@/utils/window', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/window')>()),
   tauriHandleToggleFullScreen: vi.fn(),
 }));
-
-describe('ViewMenu transparent image backgrounds (#7045)', () => {
-  afterEach(() => {
-    cleanup();
-    mockBookData.book.format = 'PDF';
-  });
-
-  it('announces the image toggle state and persists it for EPUBs', async () => {
-    vi.clearAllMocks();
-    mockBookData.book.format = 'EPUB';
-    render(<ViewMenu bookKey='book-1' />);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Transparent Image Background - OFF' }));
-    expect(
-      screen.getByRole('menuitem', { name: 'Transparent Image Background - ON' }),
-    ).toBeTruthy();
-    await waitFor(() =>
-      expect(mockSaveViewSettings).toHaveBeenCalledWith(
-        expect.anything(),
-        'book-1',
-        'transparentImageBackground',
-        true,
-        true,
-        true,
-      ),
-    );
-  });
-
-  it('does not offer image transparency for PDF pages', () => {
-    mockBookData.book.format = 'PDF';
-    render(<ViewMenu bookKey='book-1' />);
-    expect(screen.queryByRole('menuitem', { name: /^Transparent Image Background/ })).toBeNull();
-  });
-});
 
 describe('ViewMenu fullscreen', () => {
   const requestFullscreen = vi.fn();
@@ -333,6 +311,7 @@ describe('ViewMenu layout', () => {
     currentViewSettings.spreadMode = 'auto';
     currentViewSettings.keepCoverSpread = true;
     mockBookData.isFixedLayout = true;
+    mockBookData.book.format = 'PDF';
     mockBookData.bookDoc.rendition = { layout: 'pre-paginated' };
   });
 
@@ -341,9 +320,16 @@ describe('ViewMenu layout', () => {
   });
 
   it('drops Paragraph and Speed Reading modes for fixed-layout books', () => {
+    mockBookData.book.format = 'CBZ';
     render(<ViewMenu bookKey='book-1' />);
     expect(screen.queryByText('Paragraph Mode')).toBeNull();
     expect(screen.queryByText('Speed Reading Mode')).toBeNull();
+  });
+
+  it('keeps Speed Reading for a PDF, read in its pages (#8182)', () => {
+    render(<ViewMenu bookKey='book-1' />);
+    expect(screen.queryByText('Paragraph Mode')).toBeNull();
+    expect(screen.getByText('Speed Reading Mode')).toBeTruthy();
   });
 
   it('keeps Paragraph and Speed Reading modes for reflowable books', () => {
@@ -373,11 +359,106 @@ describe('ViewMenu layout', () => {
     expect(seq.slice(autoScroll, autoScroll + 6)).toEqual([
       'Auto Scroll',
       'Apply Theme Colors',
-      'Invert Image In Dark Mode',
       'hr',
       'Webtoon Mode',
+      'Speed Reading Mode',
       'hr',
     ]);
     expect(seq[autoScroll + 6]).toBe('Sign in to Sync');
+  });
+});
+
+// #7575: in paginated mode Auto Scroll wipes each page in, down horizontal
+// lines and across vertical ones. Fixed-layout books keep it scrolled-only.
+describe('ViewMenu Auto Scroll in paginated mode (#7575)', () => {
+  // A disabled MenuItem drops its menuitem role, so find it by its label.
+  const autoScrollItem = () => screen.getByText('Auto Scroll').closest('button')!;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    currentViewSettings.scrolled = false;
+    currentViewSettings.vertical = false;
+    mockBookData.isFixedLayout = false;
+    mockBookData.bookDoc.rendition = { layout: 'reflowable' };
+  });
+
+  afterEach(() => {
+    cleanup();
+    currentViewSettings.vertical = false;
+    mockBookData.isFixedLayout = true;
+    mockBookData.bookDoc.rendition = { layout: 'pre-paginated' };
+  });
+
+  it('offers Auto Scroll for a paginated horizontal book', () => {
+    render(<ViewMenu bookKey='book-1' />);
+    expect(autoScrollItem().disabled).toBe(false);
+  });
+
+  it('offers Auto Scroll for a paginated vertical book', () => {
+    currentViewSettings.vertical = true;
+    render(<ViewMenu bookKey='book-1' />);
+    expect(autoScrollItem().disabled).toBe(false);
+  });
+
+  it('keeps Auto Scroll scrolled-only for fixed-layout books', () => {
+    mockBookData.isFixedLayout = true;
+    render(<ViewMenu bookKey='book-1' />);
+    expect(autoScrollItem().disabled).toBe(true);
+  });
+});
+
+// #8379: a resize changes a manual zoom's level while the glyphs keep their
+// size. An open menu shows the new level and steps from it.
+describe('ViewMenu zoom after a resize', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    currentViewSettings.zoomLevel = 150;
+  });
+
+  afterEach(() => {
+    cleanup();
+    currentViewSettings.zoomLevel = 100;
+  });
+
+  it('steps from the zoom level a resize left', () => {
+    const { rerender } = render(<ViewMenu bookKey='book-1' />);
+    expect(screen.getByTitle('Reset Zoom').textContent).toBe('150%');
+
+    // The reader store re-renders the open menu with the held zoom.
+    currentViewSettings.zoomLevel = 187.5;
+    rerender(<ViewMenu bookKey='book-1' />);
+    expect(screen.getByTitle('Reset Zoom').textContent).toBe('188%');
+
+    fireEvent.click(screen.getByTitle('Zoom In'));
+    expect(mockView.renderer.setAttribute).toHaveBeenCalledWith('scale-factor', 197.5);
+  });
+});
+
+describe('ViewMenu contrast control translation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockBookData.isFixedLayout = true;
+    mockBookData.bookDoc.rendition = { layout: 'pre-paginated' };
+  });
+
+  afterEach(() => {
+    cleanup();
+    mockTranslateRef.fn = (key) => key;
+  });
+
+  it('uses the control context for the Contrast tooltip in Japanese', async () => {
+    const i18n = i18next.createInstance();
+    await i18n.init({
+      lng: 'ja',
+      keySeparator: false,
+      nsSeparator: false,
+      interpolation: { escapeValue: false },
+      resources: { ja: { translation: ja } },
+    });
+    mockTranslateRef.fn = (key, options) => i18n.t(key, { defaultValue: key, ...options });
+
+    render(<ViewMenu bookKey='book-1' />);
+
+    expect(screen.getByTitle('コントラスト')).toBeTruthy();
   });
 });

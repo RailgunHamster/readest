@@ -9,7 +9,7 @@ import { useReaderStore } from '@/store/readerStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { DOUBLE_CLICK_INTERVAL_THRESHOLD_MS } from '@/services/constants';
-import { setSelectionSuppressed } from '@/utils/bridge';
+import { holdSystemSelectionMenuOff } from '@/hooks/useSystemSelectionMenu';
 import { eventDispatcher } from '@/utils/event';
 import {
   getParagraphActionForKey,
@@ -208,7 +208,7 @@ const ParagraphOverlay: React.FC<ParagraphOverlayProps> = ({
   const reportedRangeRef = useRef<Range | null>(null);
   // Whether the annotator holds a selection of ours that has not been cleared.
   const selectionActiveRef = useRef(false);
-  const menuSuppressedRef = useRef(false);
+  const menuHolder = useRef({}).current;
   const pendingTapRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -328,11 +328,9 @@ const ParagraphOverlay: React.FC<ParagraphOverlayProps> = ({
   // while its text is selected (useTextSelector), and so does the clone.
   const syncNativeSelectionMenu = useCallback(
     (suppressed: boolean) => {
-      if (!appService?.isAndroidApp || menuSuppressedRef.current === suppressed) return;
-      menuSuppressedRef.current = suppressed;
-      setSelectionSuppressed({ target: 'menu', suppressed }).catch(() => {});
+      if (appService?.isAndroidApp) holdSystemSelectionMenuOff(menuHolder, suppressed);
     },
-    [appService?.isAndroidApp],
+    [appService?.isAndroidApp, menuHolder],
   );
 
   const clearReportedSelection = useCallback(() => {
@@ -541,8 +539,9 @@ const ParagraphOverlay: React.FC<ParagraphOverlayProps> = ({
       }
     };
 
-    window.addEventListener('wheel', handleWheel, { passive: false, capture: true });
-    return () => window.removeEventListener('wheel', handleWheel, true);
+    const overlay = containerRef.current;
+    overlay?.addEventListener('wheel', handleWheel, { passive: false });
+    return () => overlay?.removeEventListener('wheel', handleWheel);
   }, [isVisible, bookKey]);
 
   // Watch the document selection while the overlay is up (#6200). A settled
@@ -921,6 +920,8 @@ const ParagraphOverlay: React.FC<ParagraphOverlayProps> = ({
       role='dialog'
       aria-modal='true'
       aria-label='Paragraph reading mode'
+      data-reading-surface='paragraph'
+      data-book-key={bookKey}
       tabIndex={-1}
       className={clsx(
         'fixed inset-0 z-40',

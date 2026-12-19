@@ -8,11 +8,14 @@ import { getAPIBaseUrl } from '@/services/environment';
 import { isTauriAppPlatform } from '@/services/environment';
 import { ingestFile } from '@/services/ingestService';
 import { drainInbox, DEFAULT_MAX_ITEMS_PER_PASS } from '@/services/send/inboxDrainer';
+import { recordFlow } from '@/services/sync/dataFlow/log';
 import { isInboxDrainEnabled } from '@/services/send/devicePrefs';
 import {
   convertToEpubWithWorker,
   convertFileIfNeeded,
 } from '@/services/send/conversion/conversionWorker';
+import { pageNavigateHeaders } from '@/services/send/conversion/httpHeaders';
+import { browserFetch } from '@/services/webBrowser/browserFetch';
 import type { DBSendInboxItem } from '@/types/sendRecords';
 
 // Each pass costs an auth check plus the claim RPC on Supabase, even with an
@@ -38,6 +41,8 @@ function getDeviceId(): string {
     return crypto.randomUUID();
   }
 }
+
+const INBOX_PULL = { connector: 'send', direction: 'pull', kind: 'books' } as const;
 
 /**
  * Background controller that drains the Send to Readest inbox. Mounted once in
@@ -145,7 +150,7 @@ export function useInboxDrainer(): void {
         await useLibraryStore.getState().updateBooks(envConfig, [book]);
       };
 
-      await drainInbox(
+      const { processed, failed } = await drainInbox(
         {
           claimItem: claimRow,
           renewClaim: async (id) => {
@@ -175,8 +180,14 @@ export function useInboxDrainer(): void {
         },
         DEFAULT_MAX_ITEMS_PER_PASS,
       );
+      recordFlow({ ...INBOX_PULL, count: processed });
+      if (failed > 0) recordFlow({ ...INBOX_PULL, error: `${failed} failed` });
     } catch (err) {
       console.warn('Inbox drain pass failed:', err);
+      const error = err instanceof Error ? err.message : String(err);
+      // At startup the drain can beat the session. A session that's really
+      // gone fails the connection check, so this isn't a broken inbox.
+      if (error !== 'Not authenticated') recordFlow({ ...INBOX_PULL, error });
     } finally {
       runningRef.current = false;
     }
@@ -205,12 +216,12 @@ export function useInboxDrainer(): void {
 
 /**
  * Fetch a page's HTML for article extraction. The browser cannot fetch
- * cross-origin pages, so web goes through the SSRF-guarded proxy; the Tauri
- * apps fetch directly.
+ * cross-origin pages, so web goes through the SSRF-guarded proxy. The Tauri
+ * webview's fetch is held to CORS too, so the apps fetch natively.
  */
 async function fetchUrlHtml(url: string, apiBase: string): Promise<string> {
   if (isTauriAppPlatform()) {
-    const res = await fetch(url);
+    const res = await browserFetch(url, { headers: pageNavigateHeaders() });
     if (!res.ok) throw new Error(`Could not fetch URL (${res.status})`);
     return res.text();
   }

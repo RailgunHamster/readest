@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, test } from 'vitest';
 import {
   computeOpdsCatalogContentId,
@@ -56,6 +57,16 @@ describe('opdsCatalogAdapter', () => {
     }
     // A row published before the option existed leaves it unset (legacy = lenient).
     expect(opdsCatalogAdapter.unpackRow(makeRow(), '')?.allowSelfSignedCert).toBeUndefined();
+  });
+
+  test('syncs the re-download of updated entries (#8864)', () => {
+    const fields = opdsCatalogAdapter.pack({ ...sample, redownloadUpdated: true });
+    expect(fields['redownloadUpdated']).toBe(true);
+    expect(opdsCatalogAdapter.unpack(fields).redownloadUpdated).toBe(true);
+    const row = makeRow();
+    row.fields_jsonb['redownloadUpdated'] = env(true);
+    expect(opdsCatalogAdapter.unpackRow(row, '')?.redownloadUpdated).toBe(true);
+    expect(opdsCatalogAdapter.unpackRow(makeRow(), '')?.redownloadUpdated).toBeUndefined();
   });
 
   test('kind + schemaVersion are stable constants', () => {
