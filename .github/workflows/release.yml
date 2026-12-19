@@ -14,10 +14,15 @@ on:
         type: boolean
         default: true
       include_android:
-        description: 'Build Android APKs (arm64, armv7, legacy)'
+        description: 'Build Android arm64 APK'
         required: false
         type: boolean
         default: true
+      include_android_legacy:
+        description: 'Also build Android 32-bit armv7 and x86/x86_64 legacy APKs'
+        required: false
+        type: boolean
+        default: false
       include_windows_arm64:
         description: 'Build Windows ARM64 (NSIS installer + portable)'
         required: false
@@ -122,6 +127,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INCLUDE_WINDOWS: ${{ inputs.include_windows }}
           INCLUDE_ANDROID: ${{ inputs.include_android }}
+          INCLUDE_ANDROID_LEGACY: ${{ inputs.include_android_legacy }}
           INCLUDE_WINDOWS_ARM64: ${{ inputs.include_windows_arm64 }}
           INCLUDE_LINUX: ${{ inputs.include_linux }}
           INCLUDE_MACOS: ${{ inputs.include_macos }}
@@ -133,14 +139,17 @@ jobs:
             const configs = [];
 
             if (isEnabled(process.env.INCLUDE_ANDROID, true)) {
+              configs.push({
+                os: 'ubuntu-latest',
+                release: 'android',
+                arch: 'arm64',
+                rust_target: 'aarch64-linux-android',
+                android_args: '-t aarch64',
+              });
+            }
+
+            if (isEnabled(process.env.INCLUDE_ANDROID_LEGACY, false)) {
               configs.push(
-                {
-                  os: 'ubuntu-latest',
-                  release: 'android',
-                  arch: 'arm64',
-                  rust_target: 'aarch64-linux-android',
-                  android_args: '-t aarch64',
-                },
                 {
                   os: 'ubuntu-latest',
                   release: 'android',
