@@ -83,14 +83,7 @@ vi.mock('@/app/reader/components/NotebookToggler', () => ({ default: () => null 
 vi.mock('@/app/reader/components/TranslationToggler', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/ViewMenu', () => ({
   default: () => (
-    <Menu
-      className='view-menu dropdown-content dropdown-right no-triangle mt-1.5'
-      style={{
-        marginRight: useEnvMock().appService?.isMobile || window.innerWidth < 640 ? '-36px' : 0,
-      }}
-    >
-      Settings
-    </Menu>
+    <Menu className='view-menu dropdown-content dropdown-right no-triangle mt-1.5'>Settings</Menu>
   ),
 }));
 vi.mock('@/app/reader/components/SyncInfoDialog', () => ({ default: () => null }));

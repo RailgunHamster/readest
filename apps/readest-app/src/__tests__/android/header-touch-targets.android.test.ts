@@ -50,10 +50,11 @@ const isHeaderBarVisible = (page: CdpPage) =>
 
 /** Tapping the middle of the page toggles the toolbar (usePagination). */
 const showHeaderBar = async (page: CdpPage): Promise<void> => {
-  if (await isHeaderBarVisible(page)) return;
-  const { dpr, width, height } = await viewportMetrics(page);
-  await tap(width * 0.5 * dpr, height * 0.5 * dpr);
-  await waitFor(() => isHeaderBarVisible(page), { label: 'header bar shown' });
+  if (!(await isHeaderBarVisible(page))) {
+    const { dpr, width, height } = await viewportMetrics(page);
+    await tap(width * 0.5 * dpr, height * 0.5 * dpr);
+    await waitFor(() => isHeaderBarVisible(page), { label: 'header bar shown' });
+  }
   // The bar animates its margin-top for 300ms when the status bar appears
   // alongside it; measure the settled geometry, not a frame mid-transition.
   await page.evaluate(`await new Promise((r) => setTimeout(r, 500)); return true;`);
@@ -82,10 +83,15 @@ const measureHeaderControls = (page: CdpPage) =>
       while (right < window.innerWidth - 1 && hits(right + 1, cy)) right++;
       while (top > 0 && hits(cx, top - 1)) top--;
       while (bottom < window.innerHeight - 1 && hits(cx, bottom + 1)) bottom++;
+      const at = (y) => {
+        const el = document.elementFromPoint(cx, y);
+        return el ? el.tagName + ':' + (el.getAttribute('class') || '').slice(0, 160) : null;
+      };
       return {
         label: btn.getAttribute('aria-label') || btn.title || btn.id || 'unlabelled',
         box: [Math.round(b.width), Math.round(b.height)],
         hit: [Math.round(right - left + 1), Math.round(bottom - top + 1)],
+        ...(bottom - top + 1 < 44 ? { rect: [b.x, b.y, b.width, b.height], above: at(b.top + 1), below: at(b.bottom - 1) } : {}),
       };
     };
     return [...bar.querySelectorAll('button')]

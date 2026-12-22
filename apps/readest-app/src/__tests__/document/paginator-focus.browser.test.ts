@@ -259,7 +259,16 @@ describe('Paginator focus (browser)', () => {
     first.focus({ preventScroll: true });
     await settle();
     const start = paginator.containerPosition;
-    await paginator.next();
+    // The paginator can decline a page turn while WebKit is still stabilizing
+    // the focused section. Establish the later-page precondition before
+    // exercising the focus-return behavior.
+    await vi.waitFor(
+      async () => {
+        if (paginator.containerPosition === start) await paginator.next();
+        expect(paginator.containerPosition).toBeGreaterThan(start);
+      },
+      { timeout: 5000, interval: 300 },
+    );
     await settle();
     const before = paginator.containerPosition;
     expect(before).toBeGreaterThan(start);
