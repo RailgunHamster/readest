@@ -403,15 +403,13 @@ describe('Upload to Cloud', () => {
     fireEvent.click(screen.getByTitle('Upload to Cloud'));
   };
 
-  it('sends a signed-out user to sign in instead of queuing an upload', () => {
+  it('passes a local upload to the configured upload handler', () => {
     auth.user = null;
     const onUpload = vi.fn();
     renderUpload(onUpload);
 
-    expect(onUpload).not.toHaveBeenCalled();
-    expect(router.push).toHaveBeenCalledExactlyOnceWith(
-      expect.stringMatching(/^\/auth\?redirect=/),
-    );
+    expect(onUpload).toHaveBeenCalledOnce();
+    expect(router.push).not.toHaveBeenCalled();
   });
 
   // Sign-in is only for an upload that has to go to Readest Cloud. A

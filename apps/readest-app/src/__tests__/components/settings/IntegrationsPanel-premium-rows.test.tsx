@@ -2,13 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-/**
- * #7755: opening a Premium cloud-sync row while signed out went to /user,
- * which showed "Loading profile..." for a second before bouncing to /auth.
- * A signed-out reader now goes straight to sign-in; a signed-in free one
- * still gets the plans page.
- */
-
+// Local readers can configure each third-party provider without a Readest account.
 const push = vi.fn();
 const auth = vi.hoisted(() => ({ user: null as { id: string } | null }));
 
@@ -39,6 +33,26 @@ vi.mock('@/services/environment', async (importOriginal) => ({
 }));
 vi.mock('@/app/opds/components/CatalogManager', () => ({ CatalogManager: () => null }));
 
+vi.mock('@/components/settings/integrations/GoogleDriveForm', () => ({
+  default: () => <div data-testid='provider-Google Drive' />,
+}));
+
+vi.mock('@/components/settings/integrations/WebDAVForm', () => ({
+  default: () => <div data-testid='provider-WebDAV' />,
+}));
+
+vi.mock('@/components/settings/integrations/S3Form', () => ({
+  default: () => <div data-testid='provider-S3 Storage' />,
+}));
+
+vi.mock('@/components/settings/integrations/OneDriveForm', () => ({
+  default: () => <div data-testid='provider-OneDrive' />,
+}));
+
+vi.mock('@/components/settings/integrations/ICloudForm', () => ({
+  default: () => <div data-testid='provider-iCloud' />,
+}));
+
 import IntegrationsPanel from '@/components/settings/IntegrationsPanel';
 
 const premiumRows = ['Google Drive', 'WebDAV', 'S3 Storage', 'OneDrive', 'iCloud'];
@@ -50,18 +64,18 @@ afterEach(() => {
 });
 
 describe('IntegrationsPanel premium cloud-sync rows', () => {
-  it.each(premiumRows)('opens sign-in directly for %s when signed out', (title) => {
+  it.each(premiumRows)('opens the %s settings without an account', (title) => {
     render(<IntegrationsPanel />);
     fireEvent.click(screen.getByRole('button', { name: title }));
-    expect(push).toHaveBeenCalledTimes(1);
-    expect(push.mock.calls[0]![0]).toMatch(/^\/auth\?redirect=/);
+    expect(push).not.toHaveBeenCalled();
+    expect(screen.getByTestId(`provider-${title}`)).toBeTruthy();
   });
 
-  it.each(premiumRows)('opens the plans page for %s on a free plan', (title) => {
+  it.each(premiumRows)('opens the %s settings with a legacy free plan', (title) => {
     auth.user = { id: 'u1' };
     render(<IntegrationsPanel />);
     fireEvent.click(screen.getByRole('button', { name: title }));
-    expect(push).toHaveBeenCalledTimes(1);
-    expect(push.mock.calls[0]![0]).toMatch(/^\/user\?redirect=/);
+    expect(push).not.toHaveBeenCalled();
+    expect(screen.getByTestId(`provider-${title}`)).toBeTruthy();
   });
 });

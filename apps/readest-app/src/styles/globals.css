@@ -739,6 +739,32 @@
     transform: translate(-50%, -50%);
   }
 
+  /* The mobile reader bar owns full-height hit targets, including when the
+     Android WebView clips pseudo-element halos at an overflow boundary. */
+  .header-bar-mobile {
+    height: 44px;
+    min-height: 44px;
+  }
+
+  .header-bar-mobile .header-tools-start,
+  .header-bar-mobile .header-tools-end,
+  .header-bar-mobile .dropdown-container,
+  .header-bar-mobile .window-buttons {
+    min-height: 44px;
+    align-items: center;
+  }
+
+  .header-bar-mobile button.touch-target,
+  .header-bar-mobile .window-button {
+    height: 44px;
+    min-height: 44px;
+  }
+
+  .header-bar-mobile .window-button:only-child {
+    width: 44px;
+    min-width: 44px;
+  }
+
   .no-context-menu {
     -webkit-touch-callout: none;
     -webkit-user-select: none;

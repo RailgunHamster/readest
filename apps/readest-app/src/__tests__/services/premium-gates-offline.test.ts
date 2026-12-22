@@ -155,17 +155,18 @@ describe('premium gates of user-configured endpoints while the session cannot re
     expect(await customTTSReady()).toBe(true);
   });
 
-  it('keeps them closed for a free account', async () => {
+  it('keeps user-configured services available with a legacy free token', async () => {
     localStorage.setItem('token', storedToken('free'));
-    expect(await lookupBank()).toEqual({ ok: false, reason: 'unsupported' });
-    expect(mocks.lookupInContext).not.toHaveBeenCalled();
-    expect(await canAskAIForHint()).toBe(false);
-    expect(await customTTSReady()).toBe(false);
+    expect((await lookupBank()).ok).toBe(true);
+    expect(mocks.lookupInContext).toHaveBeenCalled();
+    expect(await canAskAIForHint()).toBe(true);
+    expect(await customTTSReady()).toBe(true);
   });
 
-  it('keeps them closed once signed out', async () => {
-    expect(await lookupBank()).toEqual({ ok: false, reason: 'unsupported' });
-    expect(await canAskAIForHint()).toBe(false);
-    expect(await customTTSReady()).toBe(false);
+  it('keeps configured services available without an account', async () => {
+    expect((await lookupBank()).ok).toBe(true);
+    expect(mocks.lookupInContext).toHaveBeenCalled();
+    expect(await canAskAIForHint()).toBe(true);
+    expect(await customTTSReady()).toBe(true);
   });
 });

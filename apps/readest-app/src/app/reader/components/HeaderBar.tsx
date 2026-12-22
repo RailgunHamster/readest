@@ -249,6 +249,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
         aria-label={_('Header Bar')}
         className={clsx(
           `header-bar bg-base-100 absolute top-0 flex h-11 w-full items-center`,
+          isMobile && 'header-bar-mobile',
           // The desktop wrapper has no z-index, so at z-10 the open menu ties
           // with the page chrome rendered later (the footer's tap strip) and
           // loses where they overlap (#7966).

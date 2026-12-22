@@ -35,16 +35,12 @@ const s3Config = (config: { region: string; endpoint: string }): S3ClientConfig 
   }) as S3ClientConfig;
 
 // Internal client used for server-side SDK calls (PutObject, CopyObject, etc.)
-export const s3Client = new S3Client(
-  s3Config({ region: S3_REGION, endpoint: S3_ENDPOINT }),
-);
+export const s3Client = new S3Client(s3Config({ region: S3_REGION, endpoint: S3_ENDPOINT }));
 
 // Signing client uses S3_PUBLIC_ENDPOINT so presigned URLs contain a hostname
 // that browsers can reach (S3_ENDPOINT may be an internal docker hostname like
 // "minio:9000" which is not resolvable outside the docker network).
-const s3SigningClient = new S3Client(
-  s3Config({ region: S3_REGION, endpoint: S3_PUBLIC_ENDPOINT }),
-);
+const s3SigningClient = new S3Client(s3Config({ region: S3_REGION, endpoint: S3_PUBLIC_ENDPOINT }));
 
 export const s3Storage = {
   getClient: () => {

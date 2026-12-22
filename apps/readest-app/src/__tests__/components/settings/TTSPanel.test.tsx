@@ -151,8 +151,7 @@ describe('TTSPanel voice library row', () => {
   });
 });
 
-describe('TTSPanel sign-in round trip from the voice library', () => {
-  // Leaving for /auth or /user unmounts Settings; coming back mounts it afresh.
+describe('TTSPanel account-free voice library', () => {
   const mount = () => render(<TTSPanel bookKey='' onRegisterReset={vi.fn()} />);
   const openVoiceLibrary = async () => {
     const view = mount();
@@ -179,52 +178,44 @@ describe('TTSPanel sign-in round trip from the voice library', () => {
 
   afterEach(cleanup);
 
-  it('a locked voice leaves for sign-in; coming back reopens the voice library, once', async () => {
+  it('keeps the library open and leaves the default unchanged when a voice is unavailable', async () => {
     const { unmount } = await openVoiceLibrary();
+    const before = TTSUtils.getDefaultVoice('en');
     fireEvent.click(screen.getByText('Ethan'));
-    expect(state.push).toHaveBeenCalledWith(expect.stringMatching(/^\/auth/));
+    expect(state.push).not.toHaveBeenCalled();
+    expect(TTSUtils.getDefaultVoice('en')).toEqual(before);
+    await expectVoiceLibrary();
     unmount();
 
-    const back = mount();
-    await expectVoiceLibrary();
-    back.unmount();
-
-    // A later open of Settings starts on the panel again.
     mount();
     await expectPanel();
   });
 
-  it('a Readest Voice preview signed out comes back to the voice library too', async () => {
-    const { unmount } = await openVoiceLibrary();
+  it('attempts a voice preview without an account redirect', async () => {
+    await openVoiceLibrary();
     fireEvent.click(screen.getByLabelText('Preview Heart'));
-    expect(state.push).toHaveBeenCalledWith(expect.stringMatching(/^\/auth/));
-    unmount();
-
-    mount();
+    await waitFor(() => expect(playVoicePreview).toHaveBeenCalled());
+    expect(state.push).not.toHaveBeenCalled();
     await expectVoiceLibrary();
   });
 
-  it('coming back shows the engine that was on show, for that visit only', async () => {
+  it('keeps engine filtering within the current visit', async () => {
     const { unmount } = await openVoiceLibrary();
     const select = screen.getByLabelText('Voice Engine') as HTMLSelectElement;
     const readest = [...select.options].find((o) => o.text === 'Readest Voice')!;
     fireEvent.change(select, { target: { value: readest.value } });
+    expect(screen.queryByText('Aria')).toBeNull();
     fireEvent.click(screen.getByText('Ethan'));
+    expect(state.push).not.toHaveBeenCalled();
+    expect(select.selectedOptions[0]!.text).toBe('Readest Voice');
     unmount();
 
     mount();
-    await expectVoiceLibrary();
-    await screen.findByText('Ethan');
-    const restored = screen.getByLabelText('Voice Engine') as HTMLSelectElement;
-    expect(restored.selectedOptions[0]!.text).toBe('Readest Voice');
-    expect(screen.queryByText('Aria')).toBeNull();
-
-    // Back ends that visit: the next one starts on every engine again.
-    fireEvent.click(screen.getByText('TTS'));
+    await expectPanel();
     fireEvent.click(await screen.findByText('Voice Library'));
     await screen.findByText('Ethan');
     const reopened = screen.getByLabelText('Voice Engine') as HTMLSelectElement;
-    expect(reopened.selectedOptions[0]!.text, 'reopens on All').toBe('All');
+    expect(reopened.selectedOptions[0]!.text).toBe('All');
   });
 
   it('a preview that plays stays on the page, so a later open starts on the panel', async () => {

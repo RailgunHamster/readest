@@ -2,25 +2,24 @@ name: Update Nix Dependencies
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0 0 * * 0'
 
-permissions: read-all
+permissions:
+  contents: read
 
 jobs:
   nix-flake-update:
-    permissions:
-      contents: write
-      id-token: write
-      issues: write
-      pull-requests: write
     runs-on: ubuntu-latest
-    steps:      
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
-      - uses: DeterminateSystems/update-flake-lock@da03c0f078bc4b2c37ee4f7e072d34bf8f188bb3
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - name: Update lockfile and export patch
+        run: |
+          nix flake update
+          git diff -- flake.lock > nix-update.patch
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          pr-title: "chore(nix): update flake inputs"
-          pr-labels: |
-            dependencies
-            automated
+          name: nix-lockfile-update
+          path: |
+            flake.lock
+            nix-update.patch
+          if-no-files-found: error
