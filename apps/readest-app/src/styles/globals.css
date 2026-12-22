@@ -760,9 +760,8 @@
     min-height: 44px;
   }
 
-  .header-bar-mobile .window-button:only-child {
-    width: 44px;
-    min-width: 44px;
+  .header-bar-mobile .window-button:only-child::before {
+    inset: 0 -10px;
   }
 
   .no-context-menu {
