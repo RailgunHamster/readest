@@ -18,7 +18,7 @@ const TOAST_EDGE_GAP = 16;
 const TOAST_SM_BREAKPOINT = 640;
 
 export const Toast = () => {
-  const { safeAreaInsets, isIPhoneDuo } = useThemeStore();
+  const { safeAreaInsets, isIPhoneDuo, systemUIVisible, statusBarHeight } = useThemeStore();
   const [toastMessage, setToastMessage] = useState('');
   const [toastType, setToastType] = useState<ToastType>('info');
   const [toastTimeout, setToastTimeout] = useState(5000);
@@ -139,7 +139,7 @@ export const Toast = () => {
         )}
         style={{
           top: toastClassMap[toastType].includes('toast-top')
-            ? `${(safeAreaInsets?.top || 0) + TOP_BAR_HEIGHT + TOAST_GAP}px`
+            ? `${Math.max(safeAreaInsets?.top || 0, systemUIVisible ? statusBarHeight : 0) + TOP_BAR_HEIGHT + TOAST_GAP}px`
             : undefined,
           // Keep a trailing toast clear of a right-side status strip (iPhone
           // Duo, #6307). Below `sm` the toast is centered, so leave `right`

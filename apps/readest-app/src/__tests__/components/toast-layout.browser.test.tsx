@@ -16,9 +16,12 @@ import { describe, it, expect, afterEach, beforeAll, vi } from 'vitest';
 import { render, cleanup, act, screen, waitFor } from '@testing-library/react';
 import { page } from 'vitest/browser';
 
-vi.mock('@/store/themeStore', () => ({
-  useThemeStore: () => ({ safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 } }),
+const theme = vi.hoisted(() => ({
+  safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+  systemUIVisible: false,
+  statusBarHeight: 24,
 }));
+vi.mock('@/store/themeStore', () => ({ useThemeStore: () => theme }));
 
 const { Toast } = await import('@/components/Toast');
 const { eventDispatcher } = await import('@/utils/event');
@@ -34,7 +37,10 @@ beforeAll(async () => {
   await page.viewport(1024, 768);
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  theme.systemUIVisible = false;
+});
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
@@ -56,6 +62,14 @@ const showToast = async (detail: Record<string, unknown>) => {
 };
 
 describe('Toast layout', () => {
+  it('keeps error toasts below the visible Android system bar and reader toolbar', async () => {
+    await page.viewport(390, 844);
+    theme.systemUIVisible = true;
+    const toast = await showToast({ type: 'error', message: 'Synthetic error' });
+    expect(toast.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      theme.statusBarHeight + TOP_BAR + TOAST_GAP,
+    );
+  });
   it('sizes an info toast to its message', async () => {
     const toast = await showToast({ type: 'info', message: 'Copied to clipboard' });
     const message = screen.getByText('Copied to clipboard');

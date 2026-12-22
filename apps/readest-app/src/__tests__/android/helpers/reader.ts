@@ -130,19 +130,32 @@ export const openFixtureBook = async (fixtureFile: string): Promise<CdpPage> => 
     // fall back to the file:// URI (works when the app has storage access)
   }
 
-  await adbShell(
-    `am start -a android.intent.action.VIEW -d "${uri}" -t application/epub+zip ` +
-      `--grant-read-uri-permission ${APP_PKG}`,
-  );
-
-  const target = await waitFor(
-    async () => {
-      await forwardWebViewDevtools(APP_PKG, CDP_PORT);
-      const pages = await listPages(CDP_PORT);
-      return pages.find((p) => p.type === 'page' && p.url.includes('/reader'));
-    },
-    { timeoutMs: 30_000, intervalMs: 500, label: 'reader page' },
-  );
+  const startReader = async () => {
+    const output = await adbShell(
+      `am start -W -a android.intent.action.VIEW -d "${uri}" -t application/epub+zip ` +
+        `--grant-read-uri-permission ${APP_PKG}`,
+    );
+    if (/Error:|Status: timeout/i.test(output)) throw new Error(output);
+    return waitFor(
+      async () => {
+        await forwardWebViewDevtools(APP_PKG, CDP_PORT);
+        const pages = await listPages(CDP_PORT);
+        return pages.find((p) => p.type === 'page' && p.url.includes('/reader'));
+      },
+      { timeoutMs: 30_000, intervalMs: 500, label: 'reader page' },
+    );
+  };
+  let target;
+  try {
+    target = await startReader();
+  } catch (error) {
+    // If Android killed the cold-start process, retry the same fixture intent
+    // once. A running app on the wrong page is an actual test failure.
+    const pid = await adbShell(`pidof ${APP_PKG}`).catch(() => '');
+    if (pid.trim()) throw error;
+    console.warn('[test:android] reader process stopped during launch; retrying once');
+    target = await startReader();
+  }
   const page = await CdpPage.connect(CDP_PORT, target.id);
 
   // Wait until the book is rendered with real text content.

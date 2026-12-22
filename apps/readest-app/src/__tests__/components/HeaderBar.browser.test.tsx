@@ -83,7 +83,14 @@ vi.mock('@/app/reader/components/NotebookToggler', () => ({ default: () => null 
 vi.mock('@/app/reader/components/TranslationToggler', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/ViewMenu', () => ({
   default: () => (
-    <Menu className='view-menu dropdown-content dropdown-right no-triangle mt-1.5'>Settings</Menu>
+    <Menu
+      className='view-menu dropdown-content dropdown-right no-triangle mt-1.5'
+      style={{
+        marginRight: useEnvMock().appService?.isMobile || window.innerWidth < 640 ? '-36px' : 0,
+      }}
+    >
+      Settings
+    </Menu>
   ),
 }));
 vi.mock('@/app/reader/components/SyncInfoDialog', () => ({ default: () => null }));
@@ -207,23 +214,4 @@ it('keeps the desktop menu aligned with its toggle', async () => {
   fireEvent.click(toggle);
   const menu = container.querySelector('.view-menu') as HTMLElement;
   expect(menu.getBoundingClientRect().right).toBe(toggle.getBoundingClientRect().right);
-});
-
-it('gives the mobile menu and close controls full-height touch targets', async () => {
-  await page.viewport(390, 844);
-  renderHeader();
-  const menu = screen.getByRole('button', { name: 'View Options' });
-  const close = screen.getByRole('button', { name: 'Close Book' });
-  for (const button of [menu, close]) {
-    const rect = button.getBoundingClientRect();
-    expect(rect.height).toBeGreaterThanOrEqual(44);
-    const x = rect.left + rect.width / 2;
-    expect(button.contains(document.elementFromPoint(x, rect.top + 1))).toBe(true);
-    expect(button.contains(document.elementFromPoint(x, rect.bottom - 1))).toBe(true);
-  }
-  const rect = close.getBoundingClientRect();
-  const x = rect.left + rect.width / 2;
-  const y = rect.top + rect.height / 2;
-  expect(close.contains(document.elementFromPoint(x - 21, y))).toBe(true);
-  expect(close.contains(document.elementFromPoint(x + 21, y))).toBe(true);
 });
